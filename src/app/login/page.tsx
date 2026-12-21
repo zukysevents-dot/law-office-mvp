@@ -1,9 +1,12 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 
 import { loginAction } from "@/app/actions/auth";
 import { AuthShell } from "@/components/auth-shell";
 import { Field, TextInput } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
+import { getOptionalAuthUser } from "@/lib/auth";
+import { safeInternalRedirectPath } from "@/lib/form";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +23,20 @@ export default async function LoginPage({
   const error = typeof params.error === "string" ? params.error : undefined;
   const from = typeof params.from === "string" ? params.from : "/dashboard";
   const passwordSet = params.passwordSet === "1";
+
+  // Already signed in (bookmark on /login): go straight into the app. Checked
+  // against the DB here, not in the proxy — see src/proxy.ts. Not after a
+  // password setup: that link may be opened in a browser where a DIFFERENT
+  // account is signed in, and the new user must get the form — and, after a
+  // mistyped password there (?error), the error rather than that other
+  // account's session. A DB outage must not take the login form down with it.
+  if (
+    !passwordSet &&
+    !error &&
+    (await getOptionalAuthUser().catch(() => null))
+  ) {
+    redirect(safeInternalRedirectPath(params.from, "/dashboard"));
+  }
 
   return (
     <AuthShell>

@@ -46,6 +46,7 @@ enum FeeType {
   HOURLY
   FLAT
   MIXED
+  EX_OFFO // ustanovený obhájce/zástupce; jen informativní štítek, bez vlivu na fakturaci
   OTHER
 }
 
@@ -832,7 +833,7 @@ model Case {
 }
 
 model Task {
-  id                   String           @id @default(cuid())
+  id                   String              @id @default(cuid())
   organizationId       String
   title                String
   projectId            String?
@@ -844,9 +845,9 @@ model Task {
   // contract migraci, jakmile veškerý nasazený kód čte taskAssignees.
   assignedToId         String?
   responsibleUserId    String?
-  status               TaskStatus       @default(CREATED)
-  priority             TaskPriority     @default(STANDARD)
-  deadlineType         TaskDeadlineType @default(INTERNAL)
+  status               TaskStatus          @default(CREATED)
+  priority             TaskPriority        @default(STANDARD)
+  deadlineType         TaskDeadlineType    @default(INTERNAL)
   shortDescription     String?
   detailedDescription  String?
   sharepointUrl        String?
@@ -856,8 +857,14 @@ model Task {
   archivedAt           DateTime?
   // „Duplikovat“: úkol vznikl jako kopie jiného úkolu (null = založen běžně).
   duplicatedFromTaskId String?
-  createdAt            DateTime         @default(now())
-  updatedAt            DateTime         @updatedAt
+  // Opakování: null = úkol se neopakuje. Po dokončení vznikne další výskyt
+  // s termínem o recurrenceInterval jednotek později a pravidlo se přesune na něj.
+  recurrenceUnit       TaskRecurrenceUnit?
+  recurrenceInterval   Int                 @default(1)
+  // Poslední den, na který smí připadnout termín dalšího výskytu (null = bez konce).
+  recurrenceEndDate    DateTime?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
 
   organization    Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   duplicatedFrom  Task?               @relation("TaskDuplicates", fields: [duplicatedFromTaskId], references: [id], onDelete: SetNull)
@@ -895,6 +902,15 @@ enum TaskEventType {
   DEADLINE_CHANGED // jiná změna termínu (dřívější, nastavení, odstranění)
   DUPLICATED_FROM // úkol vznikl duplikací (relatedTask = zdroj)
   DUPLICATED_TO // z úkolu vznikla kopie (relatedTask = kopie)
+  RECURRED_FROM // úkol vznikl opakováním (relatedTask = předchozí výskyt)
+  RECURRED_TO // z úkolu vznikl další výskyt (relatedTask = nový výskyt)
+}
+
+enum TaskRecurrenceUnit {
+  DAY
+  WEEK
+  MONTH
+  YEAR
 }
 
 // Historie úkolu vedle komentářů a TaskStatusHistory: odložení a změny termínu
@@ -1013,18 +1029,24 @@ model WorkLog {
   // informative (no FK) — its lifecycle is managed by the invoice actions.
   invoicedAt        DateTime?
   invoicedInvoiceId String?
+  // Fakturační měsíc: první den měsíce (půlnoc UTC). Null = měsíc podle workDate;
+  // vyplněno = výkaz odložen do jiného měsíce. Datum práce se nemění.
+  billingPeriod     DateTime?
+  // Kdo výkaz fakturuje. Null = hlavní fakturační profil kanceláře.
+  billingIssuerId   String?
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
   archivedAt        DateTime?
 
-  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  subject      Subject?       @relation(fields: [subjectId], references: [id], onDelete: SetNull)
-  project      Project?       @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  case         Case?          @relation(fields: [caseId], references: [id], onDelete: SetNull)
-  task         Task?          @relation(fields: [taskId], references: [id], onDelete: SetNull)
-  user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
-  invoiceLines InvoiceLine[]
-  workFeedback WorkFeedback[]
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  subject       Subject?       @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  project       Project?       @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  case          Case?          @relation(fields: [caseId], references: [id], onDelete: SetNull)
+  task          Task?          @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  user          User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  billingIssuer BillingIssuer? @relation(fields: [billingIssuerId], references: [id], onDelete: SetNull)
+  invoiceLines  InvoiceLine[]
+  workFeedback  WorkFeedback[]
 
   @@index([organizationId])
   @@index([subjectId])
@@ -1036,6 +1058,8 @@ model WorkLog {
   @@index([archivedAt])
   @@index([invoicedAt])
   @@index([organizationId, workDate])
+  @@index([organizationId, billingPeriod])
+  @@index([billingIssuerId])
   @@map("workLogs")
 }
 
@@ -1406,7 +1430,8 @@ model Organization {
   status                      OrganizationStatus @default(ACTIVE)
   // Optional, unused this phase — email domain is NOT a join restriction.
   allowedEmailDomains         Json?
-  // Firemní krok pro zaokrouhlení výkazů: 6 minut = 0,1 h; 15 minut = 0,25 h.
+  // Firemní krok pro zaokrouhlení výkazů: 3 minuty = 0,05 h; 6 minut = 0,1 h;
+  // 15 minut = 0,25 h.
   billingTimeIncrementMinutes Int                @default(15)
   createdAt                   DateTime           @default(now())
   updatedAt                   DateTime           @updatedAt
@@ -1661,22 +1686,24 @@ model OrganizationMember {
 // source of truth for a new invoice's vatMode. Domain part of BILLING, kept
 // separate from the F0 Organization entity.
 model OrganizationBillingProfile {
-  id             String   @id @default(cuid())
-  organizationId String   @unique
-  legalName      String
-  ico            String?
-  dic            String?
-  address        String?
-  bankAccount    String?
-  iban           String?
-  vatPayer       Boolean  @default(false)
-  defaultDueDays Int      @default(14)
-  invoiceNote    String?
+  id               String   @id @default(cuid())
+  organizationId   String   @unique
+  legalName        String
+  ico              String?
+  dic              String?
+  address          String?
+  bankAccount      String?
+  iban             String?
+  vatPayer         Boolean  @default(false)
+  defaultDueDays   Int      @default(14)
+  invoiceNote      String?
   // Prefix čísla faktury. Číslo má tvar PREFIX_ROK_MĚSÍC_pořadové (např.
   // AK_2026_06_0001). Prázdný prefix → ROK_MĚSÍC_pořadové.
-  invoicePrefix  String   @default("AK")
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  invoicePrefix    String   @default("AK")
+  // Ev. č. ČAK / zápis v rejstříku; tiskne se v hlavičce přehledu pro klienta.
+  registrationNote String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -1714,22 +1741,25 @@ model OrganizationSharepointConfig {
 // advokáti, poradenská společnost apod. Pro konkrétní fakturu se vybere, kdo ji
 // vystavuje; jeho údaje + DPH režim se při vystavení zamrazí do faktury.
 model BillingIssuer {
-  id             String    @id @default(cuid())
-  organizationId String
-  legalName      String
-  ico            String?
-  dic            String?
-  address        String?
-  bankAccount    String?
-  iban           String?
-  vatPayer       Boolean   @default(false)
-  note           String?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  archivedAt     DateTime?
+  id               String    @id @default(cuid())
+  organizationId   String
+  legalName        String
+  ico              String?
+  dic              String?
+  address          String?
+  bankAccount      String?
+  iban             String?
+  vatPayer         Boolean   @default(false)
+  note             String?
+  // Ev. č. ČAK / zápis v rejstříku; tiskne se v hlavičce přehledu pro klienta.
+  registrationNote String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  archivedAt       DateTime?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   invoices     Invoice[]
+  workLogs     WorkLog[]
 
   @@index([organizationId])
   @@map("billingIssuers")
@@ -1768,6 +1798,12 @@ model Invoice {
   numberSeq      Int?
   numberYear     Int?
   variableSymbol String?
+
+  // Externí faktura: vystavená mimo aplikaci, tady jen evidovaná kvůli uzamčení
+  // výkazů a úhradám. Nemá číslo z řady ani snapshoty; externalNumber je volný
+  // text (číslo dokladu z externího systému), není unikátní.
+  external       Boolean @default(false)
+  externalNumber String?
 
   status   InvoiceStatus @default(DRAFT)
   vatMode  VatMode       @default(PAYER)

@@ -1,8 +1,11 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import {
+  chooseOption,
   e2eName,
   expectNoErrorPage,
+  expectOptionCount,
+  openCombobox,
   submitAndAwaitAction,
 } from "./support/helpers";
 
@@ -10,26 +13,13 @@ import {
 // „Žaloba na zaplacení“, XYZ s.r.o. (IČO 87654321) žádný projekt nemá.
 const CASE_OPTION = "Žaloba na zaplacení / Soudní spor ABC";
 
-async function selectByText(select: Locator, text: string) {
-  const value = await select
-    .locator("option", { hasText: text })
-    .first()
-    .getAttribute("value");
-  expect(value, `option „${text}“`).toBeTruthy();
-  await select.selectOption(value!);
-}
-
-function option(select: Locator, text: string) {
-  return select.locator("option", { hasText: text });
-}
-
 /** Approved billable work log of ABC / Soudní spor ABC / Žaloba na zaplacení. */
 async function createApprovedAbcWorkLog(page: Page, description: string) {
   await page.goto("/work-logs?new=1");
   const dialog = page.getByRole("dialog", { name: "Nový výkaz práce" });
   await expect(dialog).toBeVisible();
   // Výběr případu doplní projekt i subjekt.
-  await selectByText(dialog.getByLabel("Případ"), "Žaloba na zaplacení");
+  await chooseOption(dialog.getByLabel("Případ"), "Žaloba na zaplacení");
   await expect(dialog.getByLabel("Subjekt")).not.toHaveValue("");
   await dialog.getByLabel("Datum práce").fill("2031-03-03");
   await dialog.getByLabel("Hodiny").fill("1");
@@ -56,20 +46,20 @@ test.describe("fakturace – klient → projekt → případ", () => {
     const project = page.getByRole("combobox", { name: "Projekt" });
     const legalCase = page.getByRole("combobox", { name: "Případ" });
 
-    await selectByText(subject, "XYZ s.r.o.");
-    await expect(option(project, "Soudní spor ABC")).toHaveCount(0);
-    await expect(option(legalCase, CASE_OPTION)).toHaveCount(0);
+    await chooseOption(subject, "XYZ s.r.o.");
+    await expectOptionCount(project, "Soudní spor ABC", 0);
+    await expectOptionCount(legalCase, CASE_OPTION, 0);
 
-    await selectByText(subject, "ABC s.r.o.");
-    await expect(option(project, "Soudní spor ABC")).toHaveCount(1);
-    await expect(option(legalCase, CASE_OPTION)).toHaveCount(1);
+    await chooseOption(subject, "ABC s.r.o.");
+    await expectOptionCount(project, "Soudní spor ABC", 1);
+    await expectOptionCount(legalCase, CASE_OPTION, 1);
 
     // Výběr případu doplní projekt.
-    await selectByText(legalCase, "Žaloba na zaplacení");
+    await chooseOption(legalCase, "Žaloba na zaplacení");
     await expect(project).not.toHaveValue("");
 
     // Změna subjektu vynuluje projekt i případ.
-    await selectByText(subject, "XYZ s.r.o.");
+    await chooseOption(subject, "XYZ s.r.o.");
     await expect(project).toHaveValue("");
     await expect(legalCase).toHaveValue("");
 
@@ -91,9 +81,9 @@ test.describe("fakturace – klient → projekt → případ", () => {
     const project = page.getByRole("combobox", { name: "Projekt" });
     const legalCase = page.getByRole("combobox", { name: "Případ" });
 
-    await selectByText(subject, "ABC s.r.o.");
-    await selectByText(project, "Soudní spor ABC");
-    await selectByText(legalCase, "Žaloba na zaplacení");
+    await chooseOption(subject, "ABC s.r.o.");
+    await chooseOption(project, "Soudní spor ABC");
+    await chooseOption(legalCase, "Žaloba na zaplacení");
     await page.getByRole("button", { name: "Načíst výkazy" }).click();
 
     await expect(page).toHaveURL(/projectId=/);
@@ -110,7 +100,12 @@ test.describe("fakturace – klient → projekt → případ", () => {
     const subject = page.getByRole("combobox", {
       name: "Klient s nevyfakturovanými výkazy",
     });
-    const abcValue = await option(subject, "ABC s.r.o.").first().getAttribute("value");
+    // Id subjektu nese skrytý input vedle viditelného pole výběru.
+    await chooseOption(subject, "ABC s.r.o.");
+    const abcValue = await subject
+      .locator("xpath=..")
+      .locator('input[type="hidden"][name="subjectId"]')
+      .inputValue();
     expect(abcValue).toBeTruthy();
     await page.goto(
       `/billing/invoices/new?subjectId=${abcValue}&projectId=neexistujici&caseId=neexistujici`,
@@ -125,19 +120,22 @@ test.describe("fakturace – klient → projekt → případ", () => {
     const subject = page.getByRole("combobox", { name: "Klient" });
     const project = page.getByRole("combobox", { name: "Projekt (volitelné)" });
 
-    await selectByText(subject, "XYZ s.r.o.");
-    await expect(project.locator("option")).toHaveCount(1);
-    await expect(project.locator("option")).toHaveText("Celý klient");
+    await chooseOption(subject, "XYZ s.r.o.");
+    // Bez projektů zbývá v nabídce jen prázdná volba.
+    const projectOptions = await openCombobox(project);
+    await expect(projectOptions).toHaveCount(1);
+    await expect(projectOptions).toHaveText("Celý klient");
+    await project.press("Escape");
 
-    await selectByText(subject, "ABC s.r.o.");
-    await expect(option(project, "Soudní spor ABC")).toHaveCount(1);
+    await chooseOption(subject, "ABC s.r.o.");
+    await expectOptionCount(project, "Soudní spor ABC", 1);
   });
 
   test("úprava výkazu: změna subjektu vynuluje projekt i případ", async ({ page }) => {
     const description = e2eName("editkask");
     await page.goto("/work-logs?new=1");
     const dialog = page.getByRole("dialog", { name: "Nový výkaz práce" });
-    await selectByText(dialog.getByLabel("Případ"), "Žaloba na zaplacení");
+    await chooseOption(dialog.getByLabel("Případ"), "Žaloba na zaplacení");
     await dialog.getByLabel("Datum práce").fill("2026-07-20");
     await dialog.getByLabel("Hodiny").fill("1");
     await dialog.getByLabel("Popis práce").fill(description);
@@ -158,9 +156,9 @@ test.describe("fakturace – klient → projekt → případ", () => {
     await expect(project).not.toHaveValue("");
     await expect(legalCase).not.toHaveValue("");
 
-    await selectByText(page.getByRole("combobox", { name: "Subjekt" }), "XYZ s.r.o.");
+    await chooseOption(page.getByRole("combobox", { name: "Subjekt" }), "XYZ s.r.o.");
     await expect(project).toHaveValue("");
     await expect(legalCase).toHaveValue("");
-    await expect(option(project, "Soudní spor ABC")).toHaveCount(0);
+    await expectOptionCount(project, "Soudní spor ABC", 0);
   });
 });

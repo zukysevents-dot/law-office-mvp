@@ -266,6 +266,11 @@ test("dashboard: sloupce hodin mají výšku, cílové značky a přepínač Tý
     await expect(todayBucket.locator('[data-kpi="bar-billable"]')).toBeVisible();
     expect(await barHeight(todayBucket.locator('[data-kpi="bar-billable"]'))).toBeGreaterThan(0);
     expect(await barHeight(todayBucket.locator('[data-kpi="bar-nonbillable"]'))).toBeGreaterThan(0);
+    // Sloupec je odkaz na Moje výkazy za daný den.
+    await expect(todayBucket).toHaveAttribute(
+      "href",
+      `/work-logs/my?dateFrom=${today}&dateTo=${today}`,
+    );
     await expect(panel.locator('[data-kpi="target-total"]').first()).toBeVisible();
     await expect(panel.locator('[data-kpi="target-billable"]').first()).toBeVisible();
     await expect(panel.locator('[data-kpi-summary="total"]')).toContainText("z 40 h");

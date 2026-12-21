@@ -1,13 +1,12 @@
 import Link from "next/link";
-import { Save } from "lucide-react";
 
-import { updateTaskStatus } from "@/app/actions/tasks";
 import { DueDateText } from "@/components/due-date-text";
-import { Field, SelectInput, TextInput } from "@/components/form-field";
+import { Field, SelectInput } from "@/components/form-field";
 import { PageHeader } from "@/components/page-header";
 import { RowClickNav } from "@/components/row-click-nav";
 import { Section } from "@/components/section";
 import { TaskStatusLegend } from "@/components/task-status-legend";
+import { TaskStatusForm, TaskStatusRow } from "@/components/task-status-row";
 import { TaskWorkLogDialog } from "@/components/task-work-log-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -49,7 +48,6 @@ import { hrefWithout } from "@/lib/search-params";
 import {
   taskDueDateState,
   taskDeadlineTypeTone,
-  taskStatusRowClass,
   taskStatusTone,
 } from "@/lib/status-tones";
 import { AccessDenied } from "@/components/access-denied";
@@ -307,12 +305,13 @@ export default async function MyTasksPage({ searchParams }: MyTasksProps) {
                 </thead>
                 <tbody>
                   {result.data.tasks.map((task) => (
-                    <tr
+                    <TaskStatusRow
                       key={task.id}
+                      status={task.status}
                       data-href={`/tasks/${task.id}`}
                       tabIndex={0}
                       aria-label={`Otevřít úkol ${task.title}`}
-                      className={`${taskStatusRowClass(task.status)} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-emerald-900`}
+                      className="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-emerald-900"
                     >
                       <td>
                         <Link
@@ -367,37 +366,12 @@ export default async function MyTasksPage({ searchParams }: MyTasksProps) {
                       </td>
                       <td className="min-w-64">
                         {task.canWork ? (
-                          <form action={updateTaskStatus} className="grid gap-2">
-                            <input type="hidden" name="taskId" value={task.id} />
-                            <div className="grid gap-2 xl:grid-cols-[minmax(0,1fr)_auto]">
-                              <SelectInput name="status" defaultValue={task.status}>
-                                {options.taskStatuses.map((item) => (
-                                  <option key={item} value={item}>
-                                    {taskStatusLabels[item]}
-                                  </option>
-                                ))}
-                              </SelectInput>
-                              <Button
-                                type="submit"
-                                variant="secondary"
-                                className="h-10 px-3"
-                              >
-                                <Save className="h-4 w-4" aria-hidden="true" />
-                                <span className="sr-only">Uložit status</span>
-                              </Button>
-                            </div>
-                            <TextInput
-                              name="note"
-                              placeholder="Komentář ke změně statusu"
-                            />
-                          </form>
-                        ) : null}
-                        <Badge
-                          tone={taskStatusTone(task.status)}
-                          className={task.canWork ? "mt-2" : undefined}
-                        >
-                          {taskStatusLabels[task.status]}
-                        </Badge>
+                          <TaskStatusForm taskId={task.id} title={task.title} />
+                        ) : (
+                          <Badge tone={taskStatusTone(task.status)}>
+                            {taskStatusLabels[task.status]}
+                          </Badge>
+                        )}
                       </td>
                       <td>
                         <div className="flex flex-wrap gap-2">
@@ -421,7 +395,7 @@ export default async function MyTasksPage({ searchParams }: MyTasksProps) {
                           </ButtonLink>
                         </div>
                       </td>
-                    </tr>
+                    </TaskStatusRow>
                   ))}
                 </tbody>
               </table>

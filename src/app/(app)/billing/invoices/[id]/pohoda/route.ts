@@ -7,6 +7,7 @@ import {
   mapInvoiceToIsdocInput,
 } from "@/lib/export/invoice-export-mapper";
 import { buildPohodaXml } from "@/lib/export/pohoda";
+import { EXTERNAL_INVOICE_MESSAGE } from "@/lib/invoices";
 import {
   andWhere,
   assertCanManageInvoices,
@@ -44,6 +45,11 @@ export async function GET(
 
   if (!invoice) {
     return new Response("Faktura nenalezena.", { status: 404 });
+  }
+  // Externí faktura nemá číslo ani snapshot dodavatele — export by vydával
+  // evidenční záznam za doklad kanceláře.
+  if (invoice.external) {
+    return new Response(EXTERNAL_INVOICE_MESSAGE, { status: 422 });
   }
 
   let xml: string;

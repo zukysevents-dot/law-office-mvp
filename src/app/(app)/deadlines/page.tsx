@@ -2,6 +2,8 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 
 import { createDeadline } from "@/app/actions/deadlines";
+import { CascadingMatterSelect } from "@/components/cascading-matter-select";
+import { DeadlineDetails } from "@/components/deadlines/deadline-details";
 import { DeadlineExtendDialog } from "@/components/deadlines/deadline-extend-dialog";
 import {
   DeadlineExtensionHistory,
@@ -41,9 +43,12 @@ import {
   caseVisibilityWhere,
   courtHearingVisibilityWhere,
   deadlineVisibilityWhere,
+  projectVisibilityWhere,
+  subjectVisibilityWhere,
 } from "@/lib/permissions";
 import { getPrisma } from "@/lib/prisma";
 import { deadlineStatusTone, deadlineTypeTone } from "@/lib/status-tones";
+import { withAdditionalClients } from "@/lib/work-logs/create-form.server";
 import { cn } from "@/lib/utils";
 import { AccessDenied } from "@/components/access-denied";
 import { moduleAccessDenial } from "@/lib/module-access.server";
@@ -56,6 +61,7 @@ const deadlineInclude = {
   case: { select: { id: true, name: true } },
   responsibleUser: { select: { name: true } },
   completedBy: { select: { name: true } },
+  createdBy: { select: { name: true } },
   extensions: deadlineExtensionsSelect,
 } satisfies Prisma.DeadlineInclude;
 
@@ -75,7 +81,21 @@ type Data = {
   fulfilled: DeadlineRow[];
   archived: DeadlineRow[];
   hearings: HearingRow[];
-  cases: Array<{ id: string; name: string; project: { name: string } }>;
+  // Kaskáda Subjekt → Projekt → Případ ve formuláři nové lhůty.
+  subjects: Array<{ id: string; name: string }>;
+  projects: Array<{
+    id: string;
+    name: string;
+    mainSubjectId: string;
+    clientSubjectIds: string[];
+  }>;
+  cases: Array<{
+    id: string;
+    name: string;
+    projectId: string;
+    project: { name: string };
+    clientSubjectIds: string[];
+  }>;
   members: Array<{ id: string; name: string }>;
   canManage: boolean;
   /** Lists narrowed to one case (link from the case detail). */
@@ -90,6 +110,8 @@ const emptyData: Data = {
   fulfilled: [],
   archived: [],
   hearings: [],
+  subjects: [],
+  projects: [],
   cases: [],
   members: [],
   canManage: false,
@@ -128,7 +150,10 @@ function ActiveDeadlineTable({
               key={deadline.id}
               className={dueState === "today" ? "bg-red-50" : undefined}
             >
-              <td className="font-medium text-stone-950">{deadline.title}</td>
+              <td className="font-medium text-stone-950">
+                {deadline.title}
+                <DeadlineDetails deadline={deadline} />
+              </td>
               <td>
                 <Badge tone={deadlineTypeTone(deadline.type)}>
                   {deadlineTypeLabels[deadline.type]}
@@ -211,7 +236,10 @@ function ClosedDeadlineTable({
             const fulfilled = deadline.status === DeadlineStatus.COMPLETED;
             return (
               <tr key={deadline.id}>
-                <td className="font-medium text-stone-950">{deadline.title}</td>
+                <td className="font-medium text-stone-950">
+                  {deadline.title}
+                  <DeadlineDetails deadline={deadline} />
+                </td>
                 <td>
                   <Badge tone={deadlineTypeTone(deadline.type)}>
                     {deadlineTypeLabels[deadline.type]}
@@ -367,7 +395,9 @@ export default async function DeadlinesPage({
       fulfilled,
       archived,
       hearings,
-      cases,
+      subjects,
+      projectRows,
+      caseRows,
       memberRows,
     ] = await Promise.all([
       view === "active"
@@ -400,16 +430,50 @@ export default async function DeadlinesPage({
           })
         : Promise.resolve([] as HearingRow[]),
       formNeeded
+        ? prisma.subject.findMany({
+            where: andWhere(
+              { archivedAt: null },
+              subjectVisibilityWhere(currentUser),
+            ),
+            orderBy: { name: "asc" },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as Data["subjects"]),
+      formNeeded
+        ? prisma.project.findMany({
+            where: andWhere(
+              { archivedAt: null },
+              projectVisibilityWhere(currentUser),
+            ),
+            orderBy: { name: "asc" },
+            select: { id: true, name: true, mainSubjectId: true },
+          })
+        : Promise.resolve(
+            [] as Array<{ id: string; name: string; mainSubjectId: string }>,
+          ),
+      formNeeded
         ? prisma.case.findMany({
             where: andWhere(
               { archivedAt: null },
               caseVisibilityWhere(currentUser),
             ),
             orderBy: [{ project: { name: "asc" } }, { name: "asc" }],
-            select: { id: true, name: true, project: { select: { name: true } } },
+            select: {
+              id: true,
+              name: true,
+              projectId: true,
+              project: { select: { name: true } },
+            },
             take: 1000,
           })
-        : Promise.resolve([] as Data["cases"]),
+        : Promise.resolve(
+            [] as Array<{
+              id: string;
+              name: string;
+              projectId: string;
+              project: { name: string };
+            }>,
+          ),
       formNeeded
         ? prisma.organizationMember.findMany({
             where: {
@@ -422,6 +486,14 @@ export default async function DeadlinesPage({
         : Promise.resolve([] as Array<{ user: { id: string; name: string } }>),
     ]);
 
+    // Další klienti spisů (vazby s rolí Klient), aby šel případ najít i přes
+    // vedlejšího klienta.
+    const { projects, cases } = await withAdditionalClients(prisma, currentUser, {
+      subjects,
+      projects: projectRows,
+      cases: caseRows,
+    });
+
     return {
       view,
       overdue,
@@ -430,6 +502,8 @@ export default async function DeadlinesPage({
       fulfilled,
       archived,
       hearings,
+      subjects,
+      projects,
       cases,
       members: memberRows.map((row) => row.user),
       canManage: canManageDeadlines(currentUser),
@@ -459,17 +533,25 @@ export default async function DeadlinesPage({
       {data.canManage && data.view === "active" ? (
         <Section title="Nová lhůta" id="new-deadline" className="scroll-mt-6">
           <form action={createDeadline} className="grid gap-4">
+            {/* createDeadline čte jen caseId; subjekt a projekt výběr případu pouze zužují. */}
+            <CascadingMatterSelect
+              key={data.caseFilter?.id ?? "all"}
+              subjects={data.subjects}
+              projects={data.projects}
+              cases={data.cases.map((legalCase) => ({
+                id: legalCase.id,
+                name: legalCase.name,
+                projectId: legalCase.projectId,
+                projectName: legalCase.project.name,
+                clientSubjectIds: legalCase.clientSubjectIds,
+              }))}
+              requireCase
+              subjectLabel="Subjekt"
+              subjectPlaceholder="Vyberte subjekt"
+              projectPlaceholder="Vyberte projekt"
+              defaultCaseId={data.caseFilter?.id ?? ""}
+            />
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-              <Field label="Případ">
-                <SelectInput name="caseId" required>
-                  <option value="">Vyberte případ</option>
-                  {data.cases.map((legalCase) => (
-                    <option key={legalCase.id} value={legalCase.id}>
-                      {legalCase.name} / {legalCase.project.name}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
               <Field label="Název lhůty">
                 <TextInput name="title" required />
               </Field>

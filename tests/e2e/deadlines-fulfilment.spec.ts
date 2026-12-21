@@ -4,8 +4,10 @@ import { Client } from "pg";
 import { E2E_DATABASE_URL, E2E_SERVER_ENV } from "./support/e2e-env";
 import {
   appAlert,
+  chooseOption,
   e2eName,
   expectNoErrorPage,
+  openCombobox,
   pageAs,
   submitAndAwaitAction,
 } from "./support/helpers";
@@ -92,14 +94,14 @@ test.describe("Lhůtník – splnění a archivace lhůt", () => {
     await page.goto("/deadlines");
     await expectNoErrorPage(page);
     const form = page.locator("#new-deadline");
-    const caseSelect = form.getByLabel("Případ");
-    const caseValue = await caseSelect
-      .locator("option", { hasText: SEED_CASE })
-      .first()
-      .getAttribute("value");
-    await caseSelect.selectOption(caseValue!);
+    // Kaskáda Subjekt → Projekt → Případ (vyhledávací výběry). Bez hledání
+    // nabízí případ všechny případy — počet se porovná po resetu formuláře.
+    const caseSelect = form.getByRole("combobox", { name: "Případ", exact: true });
+    const caseOptionCount = await (await openCombobox(caseSelect)).count();
+    await chooseOption(caseSelect, SEED_CASE);
     await form.getByLabel("Název lhůty").fill(title);
     await form.getByLabel("Termín", { exact: true }).fill(pragueDate(5));
+    await form.getByLabel("Událost počátku").fill("Doručení rozsudku e2e");
     await submitAndAwaitAction(page, form.getByRole("button", { name: "Vytvořit lhůtu" }));
 
     // Shows up in „Blíží se" right away (no reload).
@@ -107,6 +109,23 @@ test.describe("Lhůtník – splnění a archivace lhůt", () => {
       has: page.getByRole("heading", { name: "Blíží se (do 30 dní)" }),
     });
     await expect(row(upcoming, title)).toBeVisible();
+    // Po založení se kaskáda vrátí do výchozího stavu: prázdný výběr a znovu
+    // všechny případy (ne jen případy naposledy zvoleného projektu).
+    await expect(caseSelect).toHaveValue("");
+    await expect(
+      form.getByRole("combobox", { name: "Subjekt", exact: true }),
+    ).toHaveValue("");
+    await expect(
+      form.getByRole("combobox", { name: "Projekt", exact: true }),
+    ).toHaveValue("");
+    await expect(await openCombobox(caseSelect)).toHaveCount(caseOptionCount);
+    await caseSelect.press("Escape");
+
+    // „Detail lhůty": what was entered on create + who created it.
+    const details = row(upcoming, title).getByTestId("deadline-details");
+    await details.getByText("Detail lhůty").click();
+    await expect(details.getByText("Doručení rozsudku e2e")).toBeVisible();
+    await expect(details).toContainText("Admin Demo");
 
     // The dialog closes on Escape without changing anything.
     await row(page, title).getByRole("button", { name: "Splněno…" }).click();

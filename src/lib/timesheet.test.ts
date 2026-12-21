@@ -4,11 +4,95 @@ import { test } from "node:test";
 import { Prisma } from "@/generated/prisma/client";
 
 import {
+  commonIssuerId,
   computeTimesheetTotals,
   parseBoolean,
+  parseExcludedIds,
   parseTimesheetScope,
+  readTimesheetFilters,
   resolveShowAmounts,
+  timesheetWhere,
 } from "./timesheet";
+
+function filtersFrom(query: Record<string, string>) {
+  return readTimesheetFilters((key) => query[key] ?? "");
+}
+
+// --- readTimesheetFilters + timesheetWhere -----------------------------------
+
+test("timesheetWhere: výchozí = fakturovatelné + viditelné odpisy, bez zamítnutých", () => {
+  assert.deepEqual(timesheetWhere(filtersFrom({})), {
+    archivedAt: null,
+    billingStatus: { in: ["BILLABLE", "VISIBLE_WRITE_OFF"] },
+    approvalStatus: { not: "REJECTED" },
+  });
+});
+
+test("timesheetWhere: všechny filtry se propíšou do dotazu", () => {
+  const where = timesheetWhere(
+    filtersFrom({
+      subjectId: "s1",
+      projectId: "p1",
+      caseId: "c1",
+      userId: "u1",
+      legalArea: "Trestní právo",
+      dateFrom: "2026-11-01",
+      dateTo: "2026-11-30",
+      scope: "all",
+      approval: "approved",
+      invoiced: "no",
+      exclude: "w1,w2",
+    }),
+  );
+  assert.deepEqual(where, {
+    archivedAt: null,
+    subjectId: "s1",
+    projectId: "p1",
+    caseId: "c1",
+    userId: "u1",
+    legalArea: "Trestní právo",
+    approvalStatus: "APPROVED",
+    invoicedAt: null,
+    workDate: {
+      gte: new Date("2026-11-01T00:00:00.000Z"),
+      lte: new Date("2026-11-30T23:59:59.999Z"),
+    },
+    id: { notIn: ["w1", "w2"] },
+  });
+});
+
+test("timesheetWhere: fakturováno = ano, vadné datum se přeskočí", () => {
+  const where = timesheetWhere(
+    filtersFrom({ invoiced: "yes", dateFrom: "nesmysl", approval: "x" }),
+  );
+  assert.deepEqual(where.invoicedAt, { not: null });
+  assert.equal(where.workDate, undefined);
+  assert.deepEqual(where.approvalStatus, { not: "REJECTED" });
+});
+
+test("parseExcludedIds: jen platná id, bez duplicit", () => {
+  assert.deepEqual(parseExcludedIds("a1,b2,a1,,../x, c3"), ["a1", "b2"]);
+  assert.deepEqual(parseExcludedIds(null), []);
+});
+
+// --- commonIssuerId ----------------------------------------------------------
+
+test("commonIssuerId: společný fakturující jen když ho mají všechny řádky", () => {
+  assert.equal(
+    commonIssuerId([{ billingIssuerId: "i1" }, { billingIssuerId: "i1" }]),
+    "i1",
+  );
+  assert.equal(
+    commonIssuerId([{ billingIssuerId: "i1" }, { billingIssuerId: null }]),
+    null,
+  );
+  assert.equal(
+    commonIssuerId([{ billingIssuerId: "i1" }, { billingIssuerId: "i2" }]),
+    null,
+  );
+  assert.equal(commonIssuerId([{ billingIssuerId: null }]), null);
+  assert.equal(commonIssuerId([]), null);
+});
 
 // --- resolveShowAmounts (fail-closed gating sazeb) ---------------------------
 

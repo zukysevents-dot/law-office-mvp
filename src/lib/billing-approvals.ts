@@ -7,7 +7,10 @@
 
 import type { Prisma } from "@/generated/prisma/client";
 import { ApprovalStatus, BillingStatus } from "@/generated/prisma/enums";
-import { pendingApprovalWorkLogWhere } from "@/lib/billing";
+import {
+  OFFICE_ISSUER_VALUE,
+  pendingApprovalWorkLogWhere,
+} from "@/lib/billing";
 import {
   andWhere,
   billingApproverWorkLogWhere,
@@ -269,6 +272,8 @@ export type ApprovalDecisionEdits = {
   hourlyRate?: number | null;
   description: string | null;
   userId: string | null;
+  /** Missing = keep the stored work date. */
+  workDate?: Date | null;
 };
 
 export type ApprovalDecisionData = {
@@ -277,6 +282,7 @@ export type ApprovalDecisionData = {
   amountCzk: number | null;
   description: string | null;
   userId?: string;
+  workDate?: Date;
   billingStatus: BillingStatus;
   approvalStatus: ApprovalStatus;
   archivedAt: Date | null;
@@ -284,7 +290,7 @@ export type ApprovalDecisionData = {
 
 /**
  * Effect of an approval decision on a work log. With `edits` (a single card)
- * the approver's edited hours/rate/description/worker are applied; without
+ * the approver's edited hours/rate/description/worker/date are applied; without
  * (bulk) the stored values are kept. The amount is always recomputed from
  * hours × rate (no rate → null), a visible write-off is 0 Kč.
  *  - APPROVE           → billable + approved (goes to the invoice basis)
@@ -340,10 +346,79 @@ export function applyApprovalDecision(
     amountCzk,
     description,
     ...(edits?.userId ? { userId: edits.userId } : {}),
+    ...(edits?.workDate ? { workDate: edits.workDate } : {}),
     billingStatus,
     approvalStatus,
     archivedAt,
   };
+}
+
+/**
+ * Decided work logs that may go back to the approval queue ("Vrátit ke
+ * schválení"): approved, rejected or written off, never invoiced. Archived
+ * rows only when the archive IS the decision (hidden write-off).
+ */
+export const returnableToApprovalWhere: Prisma.WorkLogWhereInput = {
+  invoicedAt: null,
+  approvalStatus: { in: [ApprovalStatus.APPROVED, ApprovalStatus.REJECTED] },
+  billingStatus: { not: BillingStatus.INTERNAL_NON_BILLABLE },
+  OR: [
+    { archivedAt: null },
+    { billingStatus: BillingStatus.HIDDEN_WRITE_OFF },
+  ],
+};
+
+export type ReturnToApprovalData = {
+  approvalStatus: ApprovalStatus;
+  billingStatus: BillingStatus;
+  archivedAt: Date | null;
+  amountCzk?: number | null;
+};
+
+/**
+ * Undo of an approval decision: the log waits for a decision again. A
+ * write-off becomes billable again (a hidden one is un-archived) and its
+ * amount is recomputed from hours × rate — a visible write-off stored 0 Kč.
+ */
+export function returnToApprovalData(
+  old: ApprovalDecisionSource,
+): ReturnToApprovalData {
+  const wasHidden = old.billingStatus === BillingStatus.HIDDEN_WRITE_OFF;
+  const wasWriteOff =
+    wasHidden || old.billingStatus === BillingStatus.VISIBLE_WRITE_OFF;
+  return {
+    approvalStatus: ApprovalStatus.SUBMITTED,
+    billingStatus: wasWriteOff ? BillingStatus.BILLABLE : old.billingStatus,
+    archivedAt: wasHidden ? null : old.archivedAt,
+    ...(wasWriteOff
+      ? {
+          amountCzk:
+            old.hourlyRate != null
+              ? Number(old.hours.toString()) * Number(old.hourlyRate.toString())
+              : null,
+        }
+      : {}),
+  };
+}
+
+export { OFFICE_ISSUER_VALUE };
+
+/**
+ * "Fakturuje" choice of a form: undefined = field missing / "neměnit" (keep
+ * the stored issuer), null = the office profile, otherwise a BillingIssuer id
+ * (still to be validated against the organization).
+ */
+export function parseBillingIssuerChoice(
+  value: FormDataEntryValue | null,
+): string | null | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64) {
+    return undefined;
+  }
+  return trimmed === OFFICE_ISSUER_VALUE ? null : trimmed;
 }
 
 type PluralForm = "one" | "few" | "many";

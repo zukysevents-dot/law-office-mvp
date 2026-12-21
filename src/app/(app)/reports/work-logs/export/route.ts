@@ -2,7 +2,12 @@ import type { NextRequest } from "next/server";
 
 import { getCurrentUser } from "@/lib/auth";
 import { buildCsvBody, csvNumber, csvResponse } from "@/lib/export/csv";
-import { buildXlsx, xlsxResponse, type XlsxColumn } from "@/lib/export/xlsx";
+import {
+  buildXlsx,
+  productFormula,
+  xlsxResponse,
+  type XlsxColumn,
+} from "@/lib/export/xlsx";
 import { formatCaseLabel, formatDateUtc } from "@/lib/format";
 import { billingStatusLabels } from "@/lib/labels";
 import {
@@ -40,9 +45,15 @@ const XLSX_COLUMNS: XlsxColumn[] = [
   { header: "Projekt", key: "project", width: 24 },
   { header: "Případ", key: "case", width: 24 },
   { header: "Pracovník", key: "user", width: 20 },
-  { header: "Hodiny", key: "hours", width: 10, numFmt: "0.00" },
+  { header: "Hodiny", key: "hours", width: 10, numFmt: "0.00", sum: true },
   { header: "Sazba", key: "rate", width: 12, numFmt: "#,##0.00" },
-  { header: "Částka (CZK)", key: "amount", width: 14, numFmt: "#,##0.00" },
+  {
+    header: "Částka (CZK)",
+    key: "amount",
+    width: 14,
+    numFmt: "#,##0.00",
+    sum: true,
+  },
   { header: "Fakturační stav", key: "billingStatus", width: 22 },
   { header: "Právní oblast", key: "legalArea", width: 18 },
   { header: "Popis", key: "description", width: 40 },
@@ -147,7 +158,11 @@ export async function GET(request: NextRequest) {
       legalArea: row.legalArea ?? "",
       description: row.description ?? "",
     })),
-    { sheetName: "Výkazy práce" },
+    {
+      sheetName: "Výkazy práce",
+      totalLabel: { key: "user", text: "Celkem" },
+      rowFormula: { amount: productFormula("hours", "rate", "amount") },
+    },
   );
   return xlsxResponse("vykazy-prace.xlsx", buffer);
 }

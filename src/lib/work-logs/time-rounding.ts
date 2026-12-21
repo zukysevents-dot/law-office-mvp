@@ -1,4 +1,4 @@
-export const BILLING_TIME_INCREMENTS = [6, 15] as const;
+export const BILLING_TIME_INCREMENTS = [3, 6, 15] as const;
 
 export type BillingTimeIncrementMinutes =
   (typeof BILLING_TIME_INCREMENTS)[number];
@@ -6,7 +6,10 @@ export type BillingTimeIncrementMinutes =
 export function normalizeBillingTimeIncrement(
   value: number | null | undefined,
 ): BillingTimeIncrementMinutes {
-  return value === 6 ? 6 : 15;
+  // Jediný seznam povolených kroků; cokoli jiného (i null) = výchozích 15 minut.
+  return (
+    BILLING_TIME_INCREMENTS.find((increment) => increment === value) ?? 15
+  );
 }
 
 export function roundHoursToIncrement(
@@ -23,7 +26,7 @@ export function roundHoursToIncrement(
   return Number(Math.max(incrementHours, rounded).toFixed(2));
 }
 
-/** Krok zaokrouhlení v hodinách (0,1 h pro 6 minut, 0,25 h pro 15 minut). */
+/** Krok zaokrouhlení v hodinách (0,05 h pro 3 minuty, 0,1 h pro 6, 0,25 h pro 15). */
 export function incrementHours(incrementMinutes: number | null | undefined): number {
   return normalizeBillingTimeIncrement(incrementMinutes) / 60;
 }
@@ -39,7 +42,7 @@ function isMultipleOf(hours: number, step: number) {
 }
 
 /**
- * Atribut `step` pro pole „Hodiny“. Odpovídá kroku kanceláře (0,1 / 0,25 h),
+ * Atribut `step` pro pole „Hodiny“. Odpovídá kroku kanceláře (0,05 / 0,1 / 0,25 h),
  * aby šipky i validace prohlížeče šly po nastaveném kroku. Pokud uložená
  * hodnota krokem není (výkaz z doby jiného nastavení, např. 1,25 h po
  * přepnutí na 0,1 h), použije se jemnější krok, se kterým je hodnota platná —

@@ -576,6 +576,13 @@ function renderReferenceCell(
   }
 }
 
+// Moje výkazy za období [fromMs, toExclusiveMs) — sloupec grafu hodin nebo
+// celý měsíc. workDate je UTC půlnoc, proto stačí ISO datum.
+function myWorkLogsHref(fromMs: number, toExclusiveMs: number) {
+  const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  return `/work-logs/my?dateFrom=${isoDay(fromMs)}&dateTo=${isoDay(toExclusiveMs - DAY_MS)}`;
+}
+
 function renderWidget(widget: DashboardWidgetView, data: DashboardData) {
   const columns = getVisibleDashboardColumns(widget.type, widget.config);
 
@@ -696,6 +703,9 @@ function renderWidget(widget: DashboardWidgetView, data: DashboardData) {
                           summary={week.summary}
                           emptyHint={emptyHint("Tento týden")}
                           planHint={planHint}
+                          bucketHref={(bucket) =>
+                            myWorkLogsHref(bucket.fromMs, bucket.toMs)
+                          }
                         />
                       ),
                     },
@@ -709,6 +719,9 @@ function renderWidget(widget: DashboardWidgetView, data: DashboardData) {
                           summary={month.summary}
                           emptyHint={emptyHint("Tento měsíc")}
                           planHint={planHint}
+                          bucketHref={(bucket) =>
+                            myWorkLogsHref(bucket.fromMs, bucket.toMs)
+                          }
                         />
                       ),
                     },
@@ -716,9 +729,16 @@ function renderWidget(widget: DashboardWidgetView, data: DashboardData) {
                 />
               </div>
               <Link
-                href="/work-logs"
+                href={
+                  month.buckets.length > 0
+                    ? myWorkLogsHref(
+                        month.buckets[0].fromMs,
+                        month.buckets[month.buckets.length - 1].toMs,
+                      )
+                    : "/work-logs/my"
+                }
                 className="group flex min-h-40 flex-col justify-between rounded-xl border border-emerald-900/15 bg-emerald-950 px-5 py-5 text-white transition hover:-translate-y-0.5 hover:bg-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
-                aria-label={`Moje hodiny tento měsíc: ${formatHours(month.summary.total)} hodin, z toho fakturovatelné ${formatHours(month.summary.billable)} hodin. Otevřít výkazy práce.`}
+                aria-label={`Moje hodiny tento měsíc: ${formatHours(month.summary.total)} hodin, z toho fakturovatelné ${formatHours(month.summary.billable)} hodin. Otevřít moje výkazy.`}
               >
                 <span className="text-sm font-semibold text-emerald-100">
                   Moje hodiny tento měsíc
@@ -738,7 +758,7 @@ function renderWidget(widget: DashboardWidgetView, data: DashboardData) {
                   </span>
                 </span>
                 <span className="mt-3 text-xs text-emerald-100/80 group-hover:text-white">
-                  Otevřít výkazy práce →
+                  Otevřít moje výkazy →
                 </span>
               </Link>
             </div>

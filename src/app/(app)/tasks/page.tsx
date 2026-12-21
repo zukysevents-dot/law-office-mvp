@@ -5,20 +5,19 @@ import {
   Clock3,
   Hourglass,
   Plus,
-  Save,
 } from "lucide-react";
 
-import { updateTaskStatus } from "@/app/actions/tasks";
 import { CascadingMatterSelect } from "@/components/cascading-matter-select";
 import { DueDateText } from "@/components/due-date-text";
 import { ColumnVisibilityPanel } from "@/components/column-visibility-panel";
-import { Field, SelectInput, TextInput } from "@/components/form-field";
+import { Field, SelectInput } from "@/components/form-field";
 import { PageHeader } from "@/components/page-header";
 import { RowClickNav } from "@/components/row-click-nav";
 import { Section } from "@/components/section";
 import { StatCard } from "@/components/stat-card";
 import { TaskCreateForm } from "@/components/task-create-form";
 import { TaskStatusLegend } from "@/components/task-status-legend";
+import { TaskStatusForm, TaskStatusRow } from "@/components/task-status-row";
 import { TaskWorkLogDialog } from "@/components/task-work-log-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -62,7 +61,6 @@ import {
 import {
   taskDueDateState,
   taskDeadlineTypeTone,
-  taskStatusRowClass,
   taskStatusTone,
 } from "@/lib/status-tones";
 import { applyTaskLimit } from "@/lib/tasks/list-truncation";
@@ -626,13 +624,14 @@ export default async function TasksPage({ searchParams }: TasksProps) {
               </thead>
               <tbody>
                 {result.data.tasks.map((task) => (
-                  <tr
+                  <TaskStatusRow
                     key={task.id}
+                    status={task.status}
                     data-href={`/tasks/${task.id}`}
                     tabIndex={0}
                     aria-label={`Otevřít úkol ${task.title}`}
                     title="Kliknutím otevřete podrobnosti úkolu"
-                    className={`${taskStatusRowClass(task.status)} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-emerald-900`}
+                    className="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-emerald-900"
                   >
                     {visibleColumnSet.has("title") ? (
                       <td className="min-w-40 max-w-xs">
@@ -684,44 +683,12 @@ export default async function TasksPage({ searchParams }: TasksProps) {
                     {visibleColumnSet.has("status") ? (
                       <td className="min-w-64">
                         {task.canWork ? (
-                          <form action={updateTaskStatus} className="grid min-w-0 gap-2">
-                            <input type="hidden" name="taskId" value={task.id} />
-                            <div className="grid min-w-0 gap-2 xl:grid-cols-[minmax(0,1fr)_auto]">
-                              <SelectInput
-                                name="status"
-                                defaultValue={task.status}
-                                aria-label={`Status úkolu ${task.title}`}
-                                className="min-w-0"
-                              >
-                                {options.taskStatuses.map((taskStatus) => (
-                                  <option key={taskStatus} value={taskStatus}>
-                                    {taskStatusLabels[taskStatus]}
-                                  </option>
-                                ))}
-                              </SelectInput>
-                              <Button
-                                type="submit"
-                                variant="secondary"
-                                className="h-10 px-3"
-                              >
-                                <Save className="h-4 w-4" aria-hidden="true" />
-                                <span className="sr-only">Uložit status</span>
-                              </Button>
-                            </div>
-                            <TextInput
-                              name="note"
-                              placeholder="Komentář ke změně statusu"
-                              aria-label={`Komentář ke změně statusu úkolu ${task.title}`}
-                              className="min-w-0"
-                            />
-                          </form>
-                        ) : null}
-                        <Badge
-                          tone={taskStatusTone(task.status)}
-                          className={task.canWork ? "mt-2" : undefined}
-                        >
-                          {taskStatusLabels[task.status]}
-                        </Badge>
+                          <TaskStatusForm taskId={task.id} title={task.title} />
+                        ) : (
+                          <Badge tone={taskStatusTone(task.status)}>
+                            {taskStatusLabels[task.status]}
+                          </Badge>
+                        )}
                       </td>
                     ) : null}
                     {visibleColumnSet.has("priority") ? (
@@ -790,7 +757,7 @@ export default async function TasksPage({ searchParams }: TasksProps) {
                         </ButtonLink>
                       </div>
                     </td>
-                  </tr>
+                  </TaskStatusRow>
                 ))}
               </tbody>
             </table>

@@ -19,10 +19,12 @@ import { Field, SelectInput, TextArea } from "@/components/form-field";
 import { PageHeader } from "@/components/page-header";
 import { ReferenceForm } from "@/components/reference-form";
 import { Section } from "@/components/section";
+import { WorkLogTotals } from "@/components/work-log-totals";
 import { SharepointFolderField } from "@/components/sharepoint-folder-field";
 import { SharepointNotice } from "@/components/sharepoint-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import {
@@ -64,7 +66,14 @@ import {
 } from "@/lib/tasks/task-people";
 import { subjectRoleTone } from "@/lib/status-tones";
 import { AccessDenied } from "@/components/access-denied";
-import { moduleAccessDenial } from "@/lib/module-access.server";
+import {
+  canAccessModule,
+  moduleAccessDenial,
+} from "@/lib/module-access.server";
+import {
+  emptyWorkLogTotals,
+  loadWorkLogTotals,
+} from "@/lib/work-logs/totals";
 
 export const dynamic = "force-dynamic";
 
@@ -77,7 +86,16 @@ async function loadProject(id: string) {
   const prisma = getPrisma();
   const currentUser = await getCurrentUser();
 
-  const [project, subjects, users, teamOptions, commentRows] = await Promise.all([
+  // Úprava výkazu, souhrn a odkaz na seznam jen s přístupem do Výkazů práce.
+  const canOpenWorkLogs = await canAccessModule(currentUser, "module.workLogs");
+  const [
+    project,
+    subjects,
+    users,
+    teamOptions,
+    commentRows,
+    workLogTotals,
+  ] = await Promise.all([
     prisma.project.findFirst({
       where: andWhere({ id }, projectVisibilityWhere(currentUser)),
       include: {
@@ -136,6 +154,11 @@ async function loadProject(id: string) {
           take: 10,
           select: {
             id: true,
+            // organizationId + userId: canEditRecord u odkazu „Upravit“.
+            organizationId: true,
+            userId: true,
+            // Vyfakturovaný výkaz je zamčený fakturou — bez „Upravit“.
+            invoicedAt: true,
             workDate: true,
             hours: true,
             description: true,
@@ -172,6 +195,17 @@ async function loadProject(id: string) {
         author: { select: { name: true } },
       },
     }),
+    // Souhrn za celý projekt (výkazy na případech nesou i projectId).
+    canOpenWorkLogs
+      ? loadWorkLogTotals(
+          prisma,
+          andWhere(
+            { projectId: id, archivedAt: null },
+            workLogVisibilityWhere(currentUser),
+          ),
+          canViewRates(currentUser),
+        )
+      : emptyWorkLogTotals,
   ]);
 
   const comments: MatterCommentRow[] = commentRows.map((comment) => ({
@@ -193,6 +227,16 @@ async function loadProject(id: string) {
     canArchive: canArchiveRecords(currentUser),
     canEdit: project ? canEditRecord(currentUser, "Project", project) : false,
     canManageReferences: canManageReferences(currentUser),
+    canOpenWorkLogs,
+    workLogTotals,
+    editableWorkLogIds: canOpenWorkLogs
+      ? (project?.workLogs ?? [])
+          .filter(
+            (log) =>
+              !log.invoicedAt && canEditRecord(currentUser, "WorkLog", log),
+          )
+          .map((log) => log.id)
+      : [],
   };
 }
 
@@ -208,6 +252,9 @@ const emptyProjectDetail: ProjectDetailData = {
   canArchive: false,
   canEdit: false,
   canManageReferences: false,
+  canOpenWorkLogs: false,
+  workLogTotals: emptyWorkLogTotals,
+  editableWorkLogIds: [],
 };
 
 export default async function ProjectDetailPage({
@@ -242,6 +289,9 @@ export default async function ProjectDetailPage({
     canArchive,
     canEdit,
     canManageReferences,
+    canOpenWorkLogs,
+    workLogTotals,
+    editableWorkLogIds,
   } = result.data;
 
   return (
@@ -407,17 +457,18 @@ export default async function ProjectDetailPage({
                 </p>
                 <input type="hidden" name="projectId" value={project.id} />
                 <div className="grid gap-4 md:grid-cols-2">
-                  <Field label="Subjekt">
-                    <SelectInput name="subjectId" required>
-                      <option value="">Vyberte subjekt</option>
-                      {subjects.map((subject) => (
-                        <option key={subject.id} value={subject.id}>
-                          {subject.name}
-                          {subject.ico ? `, IČO ${subject.ico}` : ""}
-                        </option>
-                      ))}
-                    </SelectInput>
-                  </Field>
+                  <SearchableField
+                    label="Subjekt"
+                    name="subjectId"
+                    emptyLabel="Vyberte subjekt"
+                    required
+                    options={subjects.map((subject) => ({
+                      value: subject.id,
+                      label: subject.ico
+                        ? `${subject.name}, IČO ${subject.ico}`
+                        : subject.name,
+                    }))}
+                  />
                   <Field label="Role subjektu">
                     <SelectInput name="role" defaultValue="CLIENT">
                       {options.subjectRoles.map((role) => (
@@ -515,6 +566,18 @@ export default async function ProjectDetailPage({
             )}
           </Section>
           <Section title="Poslední výkazy práce">
+            {canOpenWorkLogs ? (
+              <div className="flex flex-wrap items-start justify-between gap-x-4">
+                <WorkLogTotals totals={workLogTotals} label="Celkem za projekt" />
+                <ButtonLink
+                  href={`/work-logs?projectId=${project.id}`}
+                  variant="secondary"
+                  className="mb-3 h-8 px-3"
+                >
+                  Všechny výkazy projektu
+                </ButtonLink>
+              </div>
+            ) : null}
             {project.workLogs.length > 0 ? (
               <div className="table-scroll">
                 <table className="w-max min-w-full table-auto">
@@ -524,6 +587,7 @@ export default async function ProjectDetailPage({
                       <th>Uživatel</th>
                       <th>Hodiny</th>
                       <th>Popis</th>
+                      {editableWorkLogIds.length > 0 ? <th>Akce</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -533,6 +597,19 @@ export default async function ProjectDetailPage({
                         <td>{log.user?.name ?? "—"}</td>
                         <td>{formatHours(log.hours)}</td>
                         <td>{log.description}</td>
+                        {editableWorkLogIds.length > 0 ? (
+                          <td>
+                            {editableWorkLogIds.includes(log.id) ? (
+                              <ButtonLink
+                                href={`/work-logs/${log.id}/edit?returnTo=${encodeURIComponent(`/projects/${project.id}`)}`}
+                                variant="ghost"
+                                className="h-8 px-3"
+                              >
+                                Upravit
+                              </ButtonLink>
+                            ) : null}
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                   </tbody>

@@ -91,6 +91,30 @@ test.describe("úkoly", () => {
     ).toHaveCount(0);
   });
 
+  // Výběr statusu v seznamu přebarví řádek hned (ještě před uložením) a uloží
+  // se sám — bez kliknutí na „Uložit status“.
+  test("výběr statusu v seznamu úkolů hned přebarví řádek a sám se uloží", async ({
+    page,
+  }) => {
+    const title = e2eName("barva");
+    await createTask(page, title);
+
+    await page.goto("/tasks");
+    const row = page.getByRole("row").filter({ hasText: title });
+    const select = row.getByLabel(`Status úkolu ${title}`, { exact: true });
+    await expect(row).toHaveClass(/bg-amber-50/);
+
+    const saved = page.waitForResponse((res) => res.request().method() === "POST");
+    await select.selectOption("IN_PROGRESS");
+    await expect(row).toHaveClass(/bg-yellow-50/);
+    expect((await saved).status()).toBeLessThan(400);
+    await expectNoErrorPage(page);
+
+    await page.reload();
+    await expect(row).toHaveClass(/bg-yellow-50/);
+    await expect(select).toHaveValue("IN_PROGRESS");
+  });
+
   test("nový úkol se objeví v seznamu i po filtrování podle statusu", async ({
     page,
   }) => {
@@ -181,7 +205,7 @@ test.describe("výkazy práce", () => {
 
     await expect(page).toHaveURL(/dateFrom=2030-01-01/);
     await expect(
-      page.getByText("Zatím nejsou založené žádné výkazy práce."),
+      page.getByText("Zvolenému filtru neodpovídají žádné výkazy práce."),
     ).toBeVisible();
   });
 
@@ -204,6 +228,27 @@ test.describe("výkazy práce", () => {
 
     await expect(page).toHaveURL(/dateFrom=2030-01-01/);
     await expect(page.getByText(/1\. 1\. 2030|01\. 01\. 2030/).first()).toBeVisible();
+  });
+
+  test("timesheet: filtry výkazu, vlastní nadpis a export do Excelu", async ({
+    page,
+  }) => {
+    await page.goto("/work-logs/timesheet");
+    await expect(page.getByLabel("Stav schválení")).toBeVisible();
+    await expect(page.getByLabel("Fakturováno")).toBeVisible();
+    await page.getByLabel("Nadpis výkazu").fill("Přehled právních služeb");
+    await page.getByRole("button", { name: "Použít nastavení" }).click();
+
+    await expect(page).toHaveURL(/title=/);
+    await expect(
+      page.getByRole("heading", { name: "Přehled právních služeb", level: 2 }),
+    ).toBeVisible();
+
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Export do Excelu" }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe("vykaz-prace.xlsx");
   });
 });
 

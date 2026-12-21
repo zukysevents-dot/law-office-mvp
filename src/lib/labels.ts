@@ -35,6 +35,7 @@ import {
   TaskDeadlineType,
   TaskEventType,
   TaskPriority,
+  TaskRecurrenceUnit,
   TaskStatus,
   UserRole,
   VatMode,
@@ -293,6 +294,7 @@ export const feeTypeLabels: Record<FeeType, string> = {
   HOURLY: "Hodinová sazba",
   FLAT: "Paušální odměna",
   MIXED: "Kombinovaná odměna",
+  EX_OFFO: "Ex offo",
   OTHER: "Jiné",
 };
 
@@ -315,6 +317,15 @@ export const taskEventTypeLabels: Record<TaskEventType, string> = {
   DEADLINE_CHANGED: "Změna termínu",
   DUPLICATED_FROM: "Vytvořeno duplikací",
   DUPLICATED_TO: "Duplikováno",
+  RECURRED_FROM: "Vytvořeno opakováním",
+  RECURRED_TO: "Zopakováno",
+};
+
+export const taskRecurrenceUnitLabels: Record<TaskRecurrenceUnit, string> = {
+  DAY: "Denně",
+  WEEK: "Týdně",
+  MONTH: "Měsíčně",
+  YEAR: "Ročně",
 };
 
 export const taskAssigneeRoleLabels: Record<TaskAssigneeRole, string> = {
@@ -421,6 +432,7 @@ export const legalAreaOptions = [
   "Rodinné právo",
   "Správní právo",
   "Trestní právo",
+  "Ex offo",
   "Insolvence",
   "Veřejné zakázky",
   "Soudní spor",
@@ -447,6 +459,7 @@ export const options = {
   feeTypes: Object.values(FeeType),
   taskStatuses: Object.values(TaskStatus),
   taskDeadlineTypes: Object.values(TaskDeadlineType),
+  taskRecurrenceUnits: Object.values(TaskRecurrenceUnit),
   deadlineTypes: Object.values(DeadlineType),
   documentKinds: Object.values(DocumentKind),
   hrEmploymentTypes: Object.values(HrEmploymentType),

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -27,6 +27,7 @@ export function ConfirmDialogButton({
   className,
   confirmName,
   confirmValue,
+  formAction,
   disabled,
 }: {
   label: ReactNode;
@@ -43,6 +44,9 @@ export function ConfirmDialogButton({
    * form has several submit actions. */
   confirmName?: string;
   confirmValue?: string;
+  /** Action of the confirming button when the form has one server action per
+   * button and no `action` of its own. */
+  formAction?: ComponentProps<typeof Button>["formAction"];
   /** Disables the trigger (nothing to confirm yet). */
   disabled?: boolean;
 }) {
@@ -73,6 +77,7 @@ export function ConfirmDialogButton({
               pendingLabel={pendingLabel}
               name={confirmName}
               value={confirmValue}
+              formAction={formAction}
             >
               {confirmLabel ?? label}
             </Button>

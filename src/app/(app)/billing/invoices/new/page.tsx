@@ -56,6 +56,8 @@ type NewInvoiceData = {
   selectedCaseId: string;
   issuers: Array<{ id: string; legalName: string }>;
   defaultIssuerName: string;
+  /** "Fakturuje" shodné u všech načtených výkazů ("" = kancelář / různé). */
+  preselectedIssuerId: string;
 };
 
 type NewInvoiceProps = {
@@ -85,6 +87,7 @@ export default async function NewInvoicePage({ searchParams }: NewInvoiceProps) 
     selectedCaseId: "",
     issuers: [],
     defaultIssuerName: "Kancelář",
+    preselectedIssuerId: "",
   };
 
   const result = await safeQuery<NewInvoiceData>(
@@ -212,8 +215,19 @@ export default async function NewInvoicePage({ searchParams }: NewInvoiceProps) 
           })
         : [];
 
+      // Fakturujícího zvoleného při schvalování předvyplníme, pokud ho sdílejí
+      // všechny načtené výkazy a je stále v nabídce (není archivovaný).
+      const commonIssuerId = workLogs[0]?.billingIssuerId ?? null;
+      const preselectedIssuerId =
+        commonIssuerId &&
+        workLogs.every((log) => log.billingIssuerId === commonIssuerId) &&
+        issuers.some((issuer) => issuer.id === commonIssuerId)
+          ? commonIssuerId
+          : "";
+
       return {
         allowed: true,
+        preselectedIssuerId,
         subjects,
         projects,
         cases,
@@ -312,7 +326,10 @@ export default async function NewInvoicePage({ searchParams }: NewInvoiceProps) 
               <input type="hidden" name="projectId" value={data.selectedProjectId} />
               <input type="hidden" name="caseId" value={data.selectedCaseId} />
               <Field label="Fakturující subjekt" className="max-w-md">
-                <SelectInput name="issuerId" defaultValue="">
+                <SelectInput
+                  name="issuerId"
+                  defaultValue={data.preselectedIssuerId}
+                >
                   <option value="">{data.defaultIssuerName} (kancelář)</option>
                   {data.issuers.map((issuer) => (
                     <option key={issuer.id} value={issuer.id}>
@@ -329,6 +346,7 @@ export default async function NewInvoicePage({ searchParams }: NewInvoiceProps) 
                       <th>Datum</th>
                       <th>Případ</th>
                       <th>Pracovník</th>
+                      {data.issuers.length > 0 ? <th>Fakturuje</th> : null}
                       <th className="text-right">Hodiny</th>
                       <th className="text-right">Částka</th>
                       <th>Popis</th>
@@ -350,6 +368,12 @@ export default async function NewInvoicePage({ searchParams }: NewInvoiceProps) 
                         <td>{formatDateUtc(log.workDate)}</td>
                         <td>{formatCaseLabel(log.case, "—")}</td>
                         <td>{log.user?.name ?? "—"}</td>
+                        {data.issuers.length > 0 ? (
+                          <td>
+                            {log.billingIssuer?.legalName ??
+                              `${data.defaultIssuerName} (kancelář)`}
+                          </td>
+                        ) : null}
                         <td className="text-right">{formatHours(log.hours)}</td>
                         <td className="text-right">{formatMoney(log.amountCzk)}</td>
                         <td>{log.description ?? "—"}</td>

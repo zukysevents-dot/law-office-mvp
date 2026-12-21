@@ -17,7 +17,11 @@ import { SESSION_COOKIE, verifySessionPayload } from "@/lib/session";
 // firm (/register, /join-organization) and by the platform-admin panel.
 // Wrapped in React cache() so the cookie read + user lookup runs at most once
 // per request even though many helpers call it.
-export const getAuthUser = cache(async function getAuthUser() {
+// Returns null instead of redirecting: the /login page uses it to send an
+// already signed-in user into the app. The check is the full DB one (active,
+// verified, sessionVersion), never just the cookie signature — a revoked token
+// must still see the login form.
+export const getOptionalAuthUser = cache(async function getOptionalAuthUser() {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   const session = await verifySessionPayload(token);
 
@@ -72,7 +76,11 @@ export const getAuthUser = cache(async function getAuthUser() {
     }
   }
 
-  redirect("/login");
+  return null;
+});
+
+export const getAuthUser = cache(async function getAuthUser() {
+  return (await getOptionalAuthUser()) ?? redirect("/login");
 });
 
 // Resolves the signed-in user AND their active organization. This is the gate

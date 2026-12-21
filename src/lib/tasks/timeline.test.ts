@@ -108,3 +108,27 @@ test("describeTaskEvent: duplikace s odkazem jen pro viditelný úkol", () => {
   assert.equal(gone.link, null);
   assert.match(gone.title, /už neexistuje/);
 });
+
+test("describeTaskEvent: opakování s odkazem jen pro viditelný úkol", () => {
+  const from = describeTaskEvent(
+    event({ type: "RECURRED_FROM", relatedTask: { id: "t1", title: "Měsíční report" } }),
+    { relatedVisible: true },
+  );
+  assert.equal(from.title, "Úkol vytvořen opakováním úkolu");
+  assert.deepEqual(from.link, { href: "/tasks/t1", label: "„Měsíční report“" });
+  assert.equal(from.tone, "duplicate");
+
+  const to = describeTaskEvent(
+    event({ type: "RECURRED_TO", relatedTask: { id: "t2", title: "Měsíční report" } }),
+    { relatedVisible: true },
+  );
+  assert.equal(to.title, "Vytvořen další opakovaný úkol");
+  assert.deepEqual(to.link, { href: "/tasks/t2", label: "„Měsíční report“" });
+
+  const hidden = describeTaskEvent(
+    event({ type: "RECURRED_TO", relatedTask: { id: "t3", title: "Tajné" } }),
+    { relatedVisible: false },
+  );
+  assert.equal(hidden.link, null);
+  assert.ok(!hidden.title.includes("Tajné"));
+});

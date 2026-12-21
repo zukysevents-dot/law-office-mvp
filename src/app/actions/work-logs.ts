@@ -3,10 +3,17 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { ApprovalStatus, BillingStatus, InternalTaskCategory } from "@/generated/prisma/enums";
+import {
+  ApprovalStatus,
+  BillingStatus,
+  InternalTaskCategory,
+  InvoiceStatus,
+} from "@/generated/prisma/enums";
 import { setArchived } from "@/lib/archive";
 import { auditJson } from "@/lib/audit";
 import { getCurrentUser } from "@/lib/auth";
+import { approverDecisionWhere } from "@/lib/billing-approvals";
+import { getApprovalAccess } from "@/lib/billing-approvals.server";
 import {
   enumValue,
   optionalNumber,
@@ -17,9 +24,11 @@ import {
   safeInternalRedirectPath,
 } from "@/lib/form";
 import { stripDialogParams } from "@/lib/search-params";
+import { assertUserInOrg } from "@/lib/org-users";
 import {
   andWhere,
   assertCanEditRecord,
+  canEditAllWorkLogs,
   canSetBillableStatus,
   canViewRates,
   workLogVisibilityWhere,
@@ -181,6 +190,7 @@ export async function createWorkLog(formData: FormData) {
   });
 
   revalidatePath("/work-logs");
+  revalidatePath("/work-logs/my");
   if (workLog.taskId) {
     // „Vykázat práci“ u úkolu: detail úkolu ukáže nový výkaz hned.
     revalidatePath(`/tasks/${workLog.taskId}`);
@@ -209,6 +219,31 @@ function sameNumber(
   }
 
   return Number(left) === Number(right);
+}
+
+// Schválený výkaz zůstane po úpravě schválený jen tomu, kdo ho smí schválit
+// (stejné pravidlo jako decideWorkLog). Výjimka: výkaz na rozpracované faktuře
+// se vrací ke schválení vždy — jinak by šla vystavit faktura se starými řádky.
+async function editorKeepsApproval(
+  currentUser: Awaited<ReturnType<typeof getCurrentUser>>,
+  workLogId: string,
+  matterChanged: boolean,
+) {
+  const prisma = getPrisma();
+  const access = await getApprovalAccess(prisma, currentUser);
+  const decisionWhere = approverDecisionWhere(currentUser, access);
+  // Schvalovatel jen některých klientů: přesun na jiný spis jeho pravomoc
+  // nepokrývá (ověřuje se původní zařazení výkazu).
+  if (!decisionWhere || (matterChanged && !access.canApproveAll)) {
+    return false;
+  }
+  const [approvable, draftInvoiceLines] = await Promise.all([
+    prisma.workLog.count({ where: andWhere({ id: workLogId }, decisionWhere) }),
+    prisma.invoiceLine.count({
+      where: { workLogId, invoice: { status: InvoiceStatus.DRAFT } },
+    }),
+  ]);
+  return approvable > 0 && draftInvoiceLines === 0;
 }
 
 export async function updateWorkLog(formData: FormData) {
@@ -269,26 +304,6 @@ export async function updateWorkLog(formData: FormData) {
       ? Number(oldWorkLog.hourlyRate)
       : null;
 
-  const hoursChanged = !sameNumber(hours, oldWorkLog.hours);
-  const rateChanged = !sameNumber(hourlyRate, oldWorkLog.hourlyRate);
-  // When neither hours nor rate changed, keep the stored amount. Non rate-viewers
-  // don't submit amountCzk, so fall back to the existing value rather than
-  // silently nulling it during an unrelated edit (e.g. fixing the description).
-  const keepAmount = canViewRates(currentUser)
-    ? manualAmount
-    : oldWorkLog.amountCzk != null
-      ? Number(oldWorkLog.amountCzk)
-      : null;
-  // amountCzk se z formuláře (manualAmount) bere jen pro rate-viewery
-  // (ADMIN/PARTNER); junioři nikdy neurčují částku ručně — dostanou dopočet
-  // z hodin×sazba, nebo zachování dříve uložené hodnoty.
-  const amountCzk =
-    hoursChanged || rateChanged
-      ? hourlyRate !== null
-        ? hours * hourlyRate
-        : null
-      : keepAmount;
-
   // Junior roles may switch between their own statuses but must never silently
   // downgrade a partner-approved BILLABLE item just by saving the form.
   const requestedBillingStatus = enumValue(
@@ -299,12 +314,75 @@ export async function updateWorkLog(formData: FormData) {
   const billingStatus = canSetBillableStatus(currentUser)
     ? requestedBillingStatus
     : resolveReportingBillingStatus(requestedBillingStatus);
+
+  const hoursChanged = !sameNumber(hours, oldWorkLog.hours);
+  const rateChanged = !sameNumber(hourlyRate, oldWorkLog.hourlyRate);
+  const leavesWriteOff =
+    oldWorkLog.billingStatus === BillingStatus.VISIBLE_WRITE_OFF &&
+    billingStatus !== BillingStatus.VISIBLE_WRITE_OFF;
+  // When neither hours nor rate changed, keep the stored amount. Non rate-viewers
+  // don't submit amountCzk, so fall back to the existing value rather than
+  // silently nulling it during an unrelated edit (e.g. fixing the description).
+  const keepAmount = canViewRates(currentUser)
+    ? manualAmount
+    : oldWorkLog.amountCzk != null
+      ? Number(oldWorkLog.amountCzk)
+      : null;
+  // Úprava schváleného výkazu ho vrací ke schválení („Upraveno“) — kromě
+  // úprav od toho, kdo ho sám smí schválit (viz editorKeepsApproval).
   const approvalStatus =
     billingStatus === BillingStatus.INTERNAL_NON_BILLABLE
       ? ApprovalStatus.DRAFT
       : oldWorkLog.approvalStatus === ApprovalStatus.APPROVED
-        ? ApprovalStatus.ADJUSTED
+        ? // Stav změněný jen vynuceně (odpis → fakturovatelné bez „Nastavuje
+          // fakturovatelnost“) se nesmí schválit sám — vrací se ke schválení.
+          (billingStatus === oldWorkLog.billingStatus ||
+            canSetBillableStatus(currentUser)) &&
+          (await editorKeepsApproval(
+            currentUser,
+            workLogId,
+            subjectId !== oldWorkLog.subjectId ||
+              projectId !== oldWorkLog.projectId ||
+              caseId !== oldWorkLog.caseId,
+          ))
+          ? ApprovalStatus.APPROVED
+          : ApprovalStatus.ADJUSTED
         : oldWorkLog.approvalStatus;
+
+  // amountCzk se z formuláře (manualAmount) bere jen pro rate-viewery
+  // (ADMIN/PARTNER); junioři nikdy neurčují částku ručně — dostanou dopočet
+  // z hodin×sazba, nebo zachování dříve uložené hodnoty.
+  // Viditelný odpis je vždy 0 Kč (i po změně hodin); při návratu z odpisu se
+  // částka dopočítá znovu, jinak by zůstala nulová.
+  // Výkaz, který zůstává schválený a fakturovatelný, se sazbou vždy nese
+  // hodiny × sazba: faktura se počítá ze sazby, ručně přepsaná částka by se
+  // s ní rozešla. Bez sazby ruční částka zůstává (faktura ji převezme).
+  const staysApprovedBillable =
+    approvalStatus === ApprovalStatus.APPROVED &&
+    billingStatus === BillingStatus.BILLABLE;
+  const amountCzk =
+    billingStatus === BillingStatus.VISIBLE_WRITE_OFF
+      ? 0
+      : hoursChanged ||
+          rateChanged ||
+          leavesWriteOff ||
+          (staysApprovedBillable && hourlyRate !== null)
+        ? hourlyRate !== null
+          ? hours * hourlyRate
+          : null
+        : keepAmount;
+
+  // Pracovníka smí změnit jen „Upravuje výkazy ostatních“; podvržené pole od
+  // ostatních se ignoruje. Kontrola členství jen při skutečné změně, aby šel
+  // uložit i výkaz kolegy, který už v kanceláři není.
+  const requestedUserId = canEditAllWorkLogs(currentUser)
+    ? optionalString(formData, "userId")
+    : null;
+  const userId =
+    requestedUserId && requestedUserId !== oldWorkLog.userId
+      ? requestedUserId
+      : null;
+  await assertUserInOrg(userId, currentUser.organizationId);
 
   const workLog = await prisma.workLog.update({
     where: { id: workLogId },
@@ -313,6 +391,7 @@ export async function updateWorkLog(formData: FormData) {
       projectId,
       caseId,
       taskId,
+      ...(userId ? { userId } : {}),
       workDate: requiredDate(formData, "workDate"),
       hours,
       hourlyRate,
@@ -337,8 +416,35 @@ export async function updateWorkLog(formData: FormData) {
     },
   });
 
-  revalidatePath("/work-logs");
-  redirect("/work-logs");
+  for (const path of [
+    "/work-logs",
+    "/work-logs/my",
+    "/work-logs/timesheet",
+    "/work-logs/approvals",
+    "/billing/approvals",
+    "/billing",
+  ]) {
+    revalidatePath(path);
+  }
+  // Detaily spisů a úkolů ukazují výkazy — původní i nově zvolené.
+  for (const [segment, ids] of [
+    ["projects", [oldWorkLog.projectId, workLog.projectId]],
+    ["cases", [oldWorkLog.caseId, workLog.caseId]],
+    ["tasks", [oldWorkLog.taskId, workLog.taskId]],
+  ] as const) {
+    for (const id of new Set(ids)) {
+      if (id) {
+        revalidatePath(`/${segment}/${id}`);
+      }
+    }
+  }
+  // Návrat tam, odkud byla úprava otevřena (vyfiltrovaný seznam, detail
+  // projektu / případu / úkolu, výkaz pro klienta) — jen interní cesta.
+  redirect(
+    stripDialogParams(
+      safeInternalRedirectPath(optionalString(formData, "returnTo"), "/work-logs"),
+    ),
+  );
 }
 
 async function setWorkLogArchived(formData: FormData, archived: boolean) {
@@ -361,6 +467,7 @@ async function setWorkLogArchived(formData: FormData, archived: boolean) {
     update: (id, data) => prisma.workLog.update({ where: { id }, data }),
   });
   revalidatePath("/work-logs");
+  revalidatePath("/work-logs/my");
   revalidatePath(`/work-logs/${workLog.id}/edit`);
 }
 

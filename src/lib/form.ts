@@ -147,7 +147,9 @@ export function safeInternalRedirectPath(
   const base = "https://law-office.invalid";
   try {
     const target = new URL(value, base);
-    return target.origin === base
+    // Dot segments normalize away (`/.//evil.example` → `//evil.example`), and a
+    // path starting with `//` is a protocol-relative URL for the browser.
+    return target.origin === base && !target.pathname.startsWith("//")
       ? `${target.pathname}${target.search}${target.hash}`
       : fallback;
   } catch {

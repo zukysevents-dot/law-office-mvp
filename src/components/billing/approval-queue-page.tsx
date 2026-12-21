@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { AccessDenied } from "@/components/access-denied";
 import { ApprovalQueue } from "@/components/billing/approval-queue";
 import { CascadingMatterSelect } from "@/components/cascading-matter-select";
@@ -40,10 +42,14 @@ const emptyQueue: ApprovalQueueData = {
   showRates: false,
   users: [],
   timeIncrementMinutes: 15,
+  issuers: [],
+  officeIssuerName: "Kancelář",
   options: { subjects: [], projects: [], cases: [], users: [] },
 };
 
 type CurrentUser = Awaited<ReturnType<typeof getCurrentUser>>;
+
+const hintLinkClass = "font-medium text-[#0e1822] underline underline-offset-2";
 
 // Schvalování nepatří jen sekci Fakturace: frontu otevře i ten, kdo má funkci
 // „Schvaluje výkazy celé kanceláře“ nebo je schvalovatelem u některého klienta
@@ -98,12 +104,14 @@ export async function ApprovalQueuePage({
     return <AccessDenied title={moduleTitle} message={accessDenied} />;
   }
   // Zpět na fakturaci jen tomu, kdo ji smí otevřít; jinak na výkazy práce.
+  const [canOpenBilling, canOpenWorkLogs] = await Promise.all([
+    canAccessModule(accessUser, "module.billing").then(
+      (allowed) => allowed && canManageInvoices(accessUser),
+    ),
+    canAccessModule(accessUser, "module.workLogs"),
+  ]);
   const back =
-    backHref === "/billing" &&
-    !(
-      (await canAccessModule(accessUser, "module.billing")) &&
-      canManageInvoices(accessUser)
-    )
+    backHref === "/billing" && !canOpenBilling
       ? { href: "/work-logs", label: "Zpět na výkazy práce" }
       : { href: backHref, label: backLabel };
 
@@ -194,6 +202,34 @@ export async function ApprovalQueuePage({
         </form>
       </Section>
       <Section title="Ke schválení">
+        {/* Po rozhodnutí karta z fronty zmizí — kde se dá vzít zpět. */}
+        <p className="-mt-2 mb-4 text-sm text-[#566673]">
+          Rozhodnutí lze vzít zpět tlačítkem „Vrátit ke schválení“
+          {canOpenBilling ? (
+            <>
+              : u schváleného výkazu{" "}
+              <Link href="/billing" className={hintLinkClass}>
+                ve Fakturaci
+              </Link>
+              , u zamítnutého nebo odepsaného v jeho detailu ve Výkazech práce
+            </>
+          ) : (
+            // Bez přístupu do Fakturace se i schválený výkaz vrací z detailu.
+            " v detailu výkazu ve Výkazech práce"
+          )}{" "}
+          (
+          {canOpenWorkLogs ? (
+            <Link
+              href="/work-logs?approvalStatus=REJECTED"
+              className={hintLinkClass}
+            >
+              zamítnuté výkazy
+            </Link>
+          ) : (
+            "zamítnuté výkazy"
+          )}
+          ; skrytý odpis je v archivu výkazů).
+        </p>
         <ApprovalQueue
           rows={data.rows}
           users={data.users}
@@ -202,6 +238,8 @@ export async function ApprovalQueuePage({
           totals={data.totals}
           capped={data.capped}
           timeIncrementMinutes={data.timeIncrementMinutes}
+          issuers={data.issuers}
+          officeIssuerName={data.officeIssuerName}
         />
       </Section>
     </>

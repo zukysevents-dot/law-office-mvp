@@ -5,7 +5,9 @@ import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field
 import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
 import { TaskPeopleFields } from "@/components/task-people-fields";
+import { TaskRecurrenceFields } from "@/components/task-recurrence-fields";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import { getTeamOptionsWithMembers } from "@/lib/assignments-overview.server";
@@ -148,28 +150,28 @@ export default async function TaskEditPage({ params }: TaskEditProps) {
               <TextInput name="title" defaultValue={task.title} required />
             </Field>
             <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Projekt">
-                <SelectInput name="projectId" defaultValue={task.projectId ?? ""}>
-                  <option value="">Bez projektu</option>
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
-              <Field label="Případ">
-                <SelectInput name="caseId" defaultValue={task.caseId ?? ""}>
-                  <option value="">Bez případu</option>
-                  {cases.map((legalCase) => (
-                    <option key={legalCase.id} value={legalCase.id}>
-                      {legalCase.name}
-                      {legalCase.fileNumber ? `, ${legalCase.fileNumber}` : ""}
-                      {legalCase.project ? ` / ${legalCase.project.name}` : ""}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
+              <SearchableField
+                label="Projekt"
+                name="projectId"
+                defaultValue={task.projectId ?? ""}
+                emptyLabel="Bez projektu"
+                options={projects.map((project) => ({
+                  value: project.id,
+                  label: project.name,
+                }))}
+              />
+              <SearchableField
+                label="Případ"
+                name="caseId"
+                defaultValue={task.caseId ?? ""}
+                emptyLabel="Bez případu"
+                options={cases.map((legalCase) => ({
+                  value: legalCase.id,
+                  label: `${legalCase.name}${
+                    legalCase.fileNumber ? `, ${legalCase.fileNumber}` : ""
+                  }${legalCase.project ? ` / ${legalCase.project.name}` : ""}`,
+                }))}
+              />
             </div>
             <TaskPeopleFields
               users={users}
@@ -226,6 +228,11 @@ export default async function TaskEditPage({ params }: TaskEditProps) {
                 />
               </Field>
             </div>
+            <TaskRecurrenceFields
+              defaultUnit={task.recurrenceUnit ?? ""}
+              defaultInterval={task.recurrenceInterval}
+              defaultEndDate={dateInputValue(task.recurrenceEndDate)}
+            />
             <Field label="SharePoint URL">
               <TextInput
                 name="sharepointUrl"

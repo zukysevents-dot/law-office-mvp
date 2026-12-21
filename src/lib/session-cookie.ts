@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import {
   SESSION_COOKIE,
   SESSION_MAX_AGE,
+  sessionCookieOptions,
   signSession,
 } from "@/lib/session";
 
@@ -14,11 +15,5 @@ export async function setUserSessionCookie(
   sessionVersion: number,
 ): Promise<void> {
   const token = await signSession(userId, SESSION_MAX_AGE, sessionVersion);
-  (await cookies()).set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_MAX_AGE,
-  });
+  (await cookies()).set(SESSION_COOKIE, token, sessionCookieOptions);
 }

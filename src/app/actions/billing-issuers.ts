@@ -28,6 +28,7 @@ export async function createBillingIssuer(formData: FormData) {
       iban: optionalString(formData, "iban"),
       vatPayer: checkboxValue(formData, "vatPayer"),
       note: optionalString(formData, "note"),
+      registrationNote: optionalString(formData, "registrationNote"),
     },
   });
 
@@ -38,6 +39,38 @@ export async function createBillingIssuer(formData: FormData) {
     action: "CREATE",
     changedById: currentUser.id,
     newValue: { legalName: issuer.legalName, vatPayer: issuer.vatPayer },
+  });
+
+  revalidatePath("/settings/billing");
+}
+
+// Ev. č. ČAK / zápis v rejstříku existujícího subjektu (tiskne se v hlavičce
+// výkazu pro klienta). Ostatní údaje se po založení nemění: jsou na fakturách.
+export async function updateBillingIssuerRegistrationNote(formData: FormData) {
+  const prisma = getPrisma();
+  const currentUser = await getCurrentUser();
+  await assertModuleEnabled(currentUser, ModuleKey.BILLING);
+  assertCanAdministerOrg(currentUser, currentUser.organizationId);
+
+  const id = requiredString(formData, "id");
+  const issuer = await prisma.billingIssuer.findFirstOrThrow({
+    where: { id, organizationId: currentUser.organizationId, archivedAt: null },
+  });
+  const registrationNote = optionalString(formData, "registrationNote");
+
+  await prisma.billingIssuer.update({
+    where: { id: issuer.id },
+    data: { registrationNote },
+  });
+
+  await writeAuditLog({
+    organizationId: currentUser.organizationId,
+    entityType: "BillingIssuer",
+    entityId: issuer.id,
+    action: "UPDATE",
+    changedById: currentUser.id,
+    oldValue: { registrationNote: issuer.registrationNote },
+    newValue: { registrationNote },
   });
 
   revalidatePath("/settings/billing");

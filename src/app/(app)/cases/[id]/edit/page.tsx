@@ -5,6 +5,7 @@ import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field
 import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import { caseAssignmentInclude } from "@/lib/assignments";
@@ -113,19 +114,16 @@ export default async function CaseEditPage({ params }: CaseEditProps) {
           <form action={updateCase} className="grid gap-4">
             <input type="hidden" name="id" value={legalCase.id} />
             <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Projekt">
-                <SelectInput
-                  name="projectId"
-                  defaultValue={legalCase.projectId}
-                  required
-                >
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
+              <SearchableField
+                label="Projekt"
+                name="projectId"
+                defaultValue={legalCase.projectId}
+                required
+                options={projects.map((project) => ({
+                  value: project.id,
+                  label: project.name,
+                }))}
+              />
               <Field label="Název případu">
                 <TextInput name="name" defaultValue={legalCase.name} required />
               </Field>

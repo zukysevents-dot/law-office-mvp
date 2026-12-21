@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import type { Prisma } from "@/generated/prisma/client";
@@ -229,29 +230,26 @@ export default async function DataMessageDetailPage({
           <Section title="Přiřazení ke spisu / klientovi">
             <form action={assignToCase} className="grid gap-4 sm:max-w-xl">
               <input type="hidden" name="messageId" value={message.id} />
-              <Field label="Spis">
-                <SelectInput name="caseId" defaultValue={message.caseId ?? ""}>
-                  <option value="">— nepřiřazeno —</option>
-                  {data.cases.map((legalCase) => (
-                    <option key={legalCase.id} value={legalCase.id}>
-                      {formatCaseLabel(legalCase)}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
-              <Field label="Klient (subjekt)">
-                <SelectInput
-                  name="subjectId"
-                  defaultValue={message.subjectId ?? ""}
-                >
-                  <option value="">— nepřiřazeno —</option>
-                  {data.subjects.map((subject) => (
-                    <option key={subject.id} value={subject.id}>
-                      {subject.name}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
+              <SearchableField
+                label="Spis"
+                name="caseId"
+                defaultValue={message.caseId ?? ""}
+                emptyLabel="— nepřiřazeno —"
+                options={data.cases.map((legalCase) => ({
+                  value: legalCase.id,
+                  label: formatCaseLabel(legalCase),
+                }))}
+              />
+              <SearchableField
+                label="Klient (subjekt)"
+                name="subjectId"
+                defaultValue={message.subjectId ?? ""}
+                emptyLabel="— nepřiřazeno —"
+                options={data.subjects.map((subject) => ({
+                  value: subject.id,
+                  label: subject.name,
+                }))}
+              />
               <div>
                 <Button type="submit" pendingLabel="Ukládám…">Uložit přiřazení</Button>
               </div>

@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 
+import { PartyBlock } from "@/components/billing/party-block";
 import { ButtonLink } from "@/components/ui/button";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { PrintButton } from "@/components/print-button";
@@ -45,27 +46,6 @@ type PrintData = {
   customer: CustomerSnap | null;
 };
 
-function Party({
-  title,
-  lines,
-}: {
-  title: string;
-  lines: Array<string | null | undefined>;
-}) {
-  return (
-    <div>
-      <p className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-        {title}
-      </p>
-      <div className="mt-1 space-y-0.5 text-sm text-stone-800">
-        {lines.filter(Boolean).map((line, index) => (
-          <p key={index}>{line}</p>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export default async function InvoicePrintPage({
   params,
 }: {
@@ -88,7 +68,9 @@ export default async function InvoicePrintPage({
       where: andWhere(invoiceVisibilityWhere(currentUser), { id }),
       include: invoiceDetailInclude,
     });
-    if (!invoice) {
+    // Externí faktura je jen evidence: bez snapshotu by se vytiskla s živými
+    // údaji kanceláře jako její vlastní doklad.
+    if (!invoice || invoice.external) {
       return null;
     }
     // Prefer the frozen snapshots (issued invoices); fall back to live data for
@@ -159,7 +141,7 @@ export default async function InvoicePrintPage({
           </header>
 
           <div className="mt-8 grid grid-cols-2 gap-8">
-            <Party
+            <PartyBlock
               title="Dodavatel"
               lines={[
                 data.supplier?.legalName,
@@ -172,7 +154,7 @@ export default async function InvoicePrintPage({
                 data.supplier?.iban ? `IBAN: ${data.supplier.iban}` : null,
               ]}
             />
-            <Party
+            <PartyBlock
               title="Odběratel"
               lines={[
                 data.customer?.name,

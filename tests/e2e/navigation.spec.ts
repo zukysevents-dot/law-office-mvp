@@ -35,6 +35,7 @@ test.describe("aplikační shell a navigace (administrátor)", () => {
       "Datové schránky",
       "Úkoly",
       "Výkazy práce",
+      "Moje výkazy",
       "Fakturace",
       "Reporty",
       "Reference",

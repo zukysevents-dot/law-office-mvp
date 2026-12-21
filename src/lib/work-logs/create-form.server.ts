@@ -2,6 +2,7 @@ import "server-only";
 
 import type { getCurrentUser } from "@/lib/auth";
 import { loadMatterClientMaps } from "@/lib/matter-integrity.server";
+import { canAccessModule } from "@/lib/module-access.server";
 import {
   andWhere,
   canViewRates,
@@ -46,6 +47,9 @@ export type WorkLogFormOptions = {
   tasks: WorkLogFormTask[];
   timeIncrementMinutes: number;
   canViewRates: boolean;
+  /** Smí zakládat projekty / případy → „Nový projekt / případ“ ve výběru. */
+  canCreateProject: boolean;
+  canCreateCase: boolean;
 };
 
 export const emptyWorkLogFormOptions: WorkLogFormOptions = {
@@ -55,6 +59,8 @@ export const emptyWorkLogFormOptions: WorkLogFormOptions = {
   tasks: [],
   timeIncrementMinutes: 15,
   canViewRates: false,
+  canCreateProject: false,
+  canCreateCase: false,
 };
 
 const ARCHIVED_SUFFIX = " (archiv)";
@@ -73,7 +79,15 @@ export async function loadWorkLogFormOptions(
   currentUser: CurrentUser,
   { includeTaskId }: { includeTaskId?: string | null } = {},
 ): Promise<WorkLogFormOptions> {
-  const [subjects, projects, cases, tasks, organization] = await Promise.all([
+  const [
+    subjects,
+    projects,
+    cases,
+    tasks,
+    organization,
+    canCreateProject,
+    canCreateCase,
+  ] = await Promise.all([
     prisma.subject.findMany({
       where: andWhere({ archivedAt: null }, subjectVisibilityWhere(currentUser)),
       orderBy: { name: "asc" },
@@ -114,6 +128,8 @@ export async function loadWorkLogFormOptions(
       where: { id: currentUser.organizationId },
       select: { billingTimeIncrementMinutes: true },
     }),
+    canAccessModule(currentUser, "module.projects"),
+    canAccessModule(currentUser, "module.cases"),
   ]);
 
   const options: WorkLogFormOptions = {
@@ -129,6 +145,8 @@ export async function loadWorkLogFormOptions(
     })),
     timeIncrementMinutes: organization?.billingTimeIncrementMinutes ?? 15,
     canViewRates: canViewRates(currentUser),
+    canCreateProject,
+    canCreateCase,
   };
 
   if (includeTaskId && !options.tasks.some((task) => task.id === includeTaskId)) {

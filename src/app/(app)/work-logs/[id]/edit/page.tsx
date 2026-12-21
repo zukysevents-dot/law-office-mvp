@@ -9,7 +9,7 @@ import {
 import { ArchiveActionForm } from "@/components/archive-action-form";
 import { ArchiveNotice } from "@/components/archive-notice";
 import { CascadingMatterSelect } from "@/components/cascading-matter-select";
-import { Field, TextArea, TextInput } from "@/components/form-field";
+import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field";
 import { WorkLogCategoryFields } from "@/components/work-log-category-fields";
 import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
@@ -17,6 +17,7 @@ import { Button, ButtonLink } from "@/components/ui/button";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import { getCurrentUser } from "@/lib/auth";
+import { safeInternalRedirectPath } from "@/lib/form";
 import { dateInputValue, numberInputValue } from "@/lib/form-values";
 import {
   billingStatusLabels,
@@ -25,10 +26,12 @@ import {
   options,
 } from "@/lib/labels";
 import { safeQuery } from "@/lib/db-safe";
+import { getOrgUserOptions } from "@/lib/org-users";
 import { BillingStatus } from "@/generated/prisma/enums";
 import {
   andWhere,
   canArchiveRecords,
+  canEditAllWorkLogs,
   canEditRecord,
   canSetBillableStatus,
   canViewRates,
@@ -38,25 +41,49 @@ import {
   taskVisibilityWhere,
 } from "@/lib/permissions";
 import { getPrisma } from "@/lib/prisma";
+import { firstParam } from "@/lib/search-params";
 import { withAdditionalClients } from "@/lib/work-logs/create-form.server";
 import { hoursInputStep } from "@/lib/work-logs/time-rounding";
 import { AccessDenied } from "@/components/access-denied";
-import { moduleAccessDenial } from "@/lib/module-access.server";
+import { canAccessModule, moduleAccessDenial } from "@/lib/module-access.server";
 
 export const dynamic = "force-dynamic";
 
 type WorkLogEditProps = {
   params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+const WORK_LOG_LIST_PATHS = ["/work-logs", "/work-logs/my"];
 
 async function loadWorkLogEdit(id: string) {
   const prisma = getPrisma();
   const currentUser = await getCurrentUser();
-  const [workLog, subjects, projects, cases, tasks, organization] = await Promise.all([
-    prisma.workLog.findUnique({ where: { id } }),
+  // Pracovníka smí změnit jen „Upravuje výkazy ostatních“.
+  const canChangeWorker = canEditAllWorkLogs(currentUser);
+  const workLog = await prisma.workLog.findUnique({
+    where: { id },
+    include: { user: { select: { id: true, name: true } } },
+  });
+  // Vlastní subjekt / projekt / případ / úkol výkazu zůstává ve výběru i po
+  // archivaci (dokončený úkol se archivuje sám) — jinak by uložení vazbu
+  // tiše smazalo.
+  const activeOrOwn = (ownId: string | null | undefined) => ({
+    OR: [{ archivedAt: null }, ...(ownId ? [{ id: ownId }] : [])],
+  });
+  const [
+    subjects,
+    projects,
+    cases,
+    tasks,
+    organization,
+    orgUsers,
+    canCreateProject,
+    canCreateCase,
+  ] = await Promise.all([
     prisma.subject.findMany({
       where: andWhere(
-        { archivedAt: null },
+        activeOrOwn(workLog?.subjectId),
         subjectVisibilityWhere(currentUser),
       ),
       orderBy: { name: "asc" },
@@ -64,7 +91,7 @@ async function loadWorkLogEdit(id: string) {
     }),
     prisma.project.findMany({
       where: andWhere(
-        { archivedAt: null },
+        activeOrOwn(workLog?.projectId),
         projectVisibilityWhere(currentUser),
       ),
       orderBy: { name: "asc" },
@@ -72,7 +99,7 @@ async function loadWorkLogEdit(id: string) {
     }),
     prisma.case.findMany({
       where: andWhere(
-        { archivedAt: null },
+        activeOrOwn(workLog?.caseId),
         caseVisibilityWhere(currentUser),
       ),
       orderBy: { name: "asc" },
@@ -85,7 +112,7 @@ async function loadWorkLogEdit(id: string) {
     }),
     prisma.task.findMany({
       where: andWhere(
-        { archivedAt: null },
+        activeOrOwn(workLog?.taskId),
         taskVisibilityWhere(currentUser),
       ),
       orderBy: { createdAt: "desc" },
@@ -106,6 +133,9 @@ async function loadWorkLogEdit(id: string) {
       where: { id: currentUser.organizationId },
       select: { billingTimeIncrementMinutes: true },
     }),
+    canChangeWorker ? getOrgUserOptions(currentUser) : [],
+    canAccessModule(currentUser, "module.projects"),
+    canAccessModule(currentUser, "module.cases"),
   ]);
 
   // Více klientů na spisu: výkaz lze vést i na dalšího klienta projektu /
@@ -116,11 +146,20 @@ async function loadWorkLogEdit(id: string) {
     cases,
   });
 
+  // Stávající pracovník zůstává ve výběru, i když už není aktivním členem.
+  const worker = workLog?.user;
+  const workerOptions =
+    worker && !orgUsers.some((user) => user.id === worker.id)
+      ? [worker, ...orgUsers]
+      : orgUsers;
+
   return {
     workLog:
       workLog && canEditRecord(currentUser, "WorkLog", workLog)
         ? workLog
         : null,
+    canChangeWorker,
+    workerOptions,
     subjects,
     projects: withClients.projects,
     cases: withClients.cases,
@@ -135,6 +174,8 @@ async function loadWorkLogEdit(id: string) {
     canViewRates: canViewRates(currentUser),
     canSetBillable: canSetBillableStatus(currentUser),
     timeIncrementMinutes: organization?.billingTimeIncrementMinutes ?? 15,
+    canCreateProject,
+    canCreateCase,
   };
 }
 
@@ -142,6 +183,8 @@ type WorkLogEditData = Awaited<ReturnType<typeof loadWorkLogEdit>>;
 
 const emptyWorkLogEdit: WorkLogEditData = {
   workLog: null,
+  canChangeWorker: false,
+  workerOptions: [],
   subjects: [],
   projects: [],
   cases: [],
@@ -150,9 +193,14 @@ const emptyWorkLogEdit: WorkLogEditData = {
   canViewRates: false,
   canSetBillable: false,
   timeIncrementMinutes: 15,
+  canCreateProject: false,
+  canCreateCase: false,
 };
 
-export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
+export default async function WorkLogEditPage({
+  params,
+  searchParams,
+}: WorkLogEditProps) {
   const accessUser = await getCurrentUser();
   const accessDenied = await moduleAccessDenial(accessUser, "module.workLogs");
   if (accessDenied) {
@@ -160,6 +208,21 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
   }
 
   const { id } = await params;
+  // Kam se vrátit po uložení / zrušení: vyfiltrovaný seznam, detail projektu,
+  // případu či úkolu nebo výkaz pro klienta. Jen interní cesta.
+  const returnTo = safeInternalRedirectPath(
+    firstParam(await searchParams, "returnTo"),
+    "/work-logs",
+  );
+  const [returnPath, returnQuery = ""] = returnTo.split("#")[0].split("?");
+  const returnsToList = WORK_LOG_LIST_PATHS.includes(returnPath);
+  // „Duplikovat“ otevírá dialog na seznamu výkazů — filtry z returnTo se
+  // zachovají jen tehdy, když returnTo je seznam.
+  const duplicateHref = (workLogId: string) => {
+    const query = new URLSearchParams(returnsToList ? returnQuery : "");
+    query.set("duplicate", workLogId);
+    return `${returnsToList ? returnPath : "/work-logs"}?${query.toString()}`;
+  };
   const result = await safeQuery<WorkLogEditData>(
     emptyWorkLogEdit,
     () => loadWorkLogEdit(id),
@@ -171,6 +234,8 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
 
   const {
     workLog,
+    canChangeWorker,
+    workerOptions,
     subjects,
     projects,
     cases,
@@ -179,6 +244,8 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
     canViewRates: showRates,
     canSetBillable,
     timeIncrementMinutes,
+    canCreateProject,
+    canCreateCase,
   } = result.data;
   const billingStatusChoices: BillingStatus[] = canSetBillable
     ? [
@@ -204,7 +271,7 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
           <>
             {workLog ? (
               <ButtonLink
-                href={`/work-logs?duplicate=${encodeURIComponent(workLog.id)}`}
+                href={duplicateHref(workLog.id)}
                 variant="secondary"
               >
                 <Copy className="h-4 w-4" aria-hidden="true" />
@@ -212,7 +279,8 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
               </ButtonLink>
             ) : null}
             {workLog ? (
-              canArchive ? (
+              // Vyfakturovaný výkaz nejde archivovat (obnovit ano).
+              canArchive && (workLog.archivedAt || !workLog.invoicedAt) ? (
                 <ArchiveActionForm
                   action={workLog.archivedAt ? restoreWorkLog : archiveWorkLog}
                   id={workLog.id}
@@ -220,8 +288,8 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
                 />
               ) : null
             ) : null}
-            <ButtonLink href="/work-logs" variant="secondary">
-              Zpět na výkazy
+            <ButtonLink href={returnTo} variant="secondary">
+              {returnsToList ? "Zpět na výkazy" : "Zpět"}
             </ButtonLink>
           </>
         }
@@ -231,10 +299,17 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
         error={result.error}
       />
       <ArchiveNotice archivedAt={workLog?.archivedAt ?? null} />
-      {workLog ? (
+      {workLog?.invoicedAt ? (
+        // Zamčeno fakturou: uložení by skončilo chybou, proto místo formuláře.
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Výkaz je vyfakturovaný, proto ho nelze upravit ani archivovat.
+          Nejprve stornujte nebo smažte fakturu, na kterou je navázán.
+        </p>
+      ) : workLog ? (
         <Section>
           <form action={updateWorkLog} className="grid gap-4">
             <input type="hidden" name="id" value={workLog.id} />
+            <input type="hidden" name="returnTo" value={returnTo} />
             {/* Stejná kaskáda jako u nového výkazu: subjekt → jeho projekty →
                 jejich případy → úkoly; změna nadřazeného vynuluje nepasující. */}
             <CascadingMatterSelect
@@ -262,7 +337,22 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
               defaultCaseId={workLog.caseId ?? ""}
               defaultTaskId={workLog.taskId ?? ""}
               className="md:grid-cols-2"
+              quickCreate={{ project: canCreateProject, case: canCreateCase }}
             />
+            {canChangeWorker ? (
+              <Field label="Pracovník">
+                <SelectInput name="userId" defaultValue={workLog.userId ?? ""}>
+                  {workLog.userId ? null : (
+                    <option value="">Bez pracovníka</option>
+                  )}
+                  {workerOptions.map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.name}
+                    </option>
+                  ))}
+                </SelectInput>
+              </Field>
+            ) : null}
             <div className="grid gap-4 md:grid-cols-3">
               <Field label="Datum práce">
                 <TextInput
@@ -326,7 +416,7 @@ export default async function WorkLogEditPage({ params }: WorkLogEditProps) {
             </Field>
             <div className="flex flex-wrap gap-2">
               <Button type="submit" pendingLabel="Ukládám…">Uložit výkaz</Button>
-              <ButtonLink href="/work-logs" variant="ghost">
+              <ButtonLink href={returnTo} variant="ghost">
                 Zrušit
               </ButtonLink>
             </div>

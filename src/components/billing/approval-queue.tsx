@@ -21,6 +21,7 @@ import {
   formatHoursTotal,
   formatItemCount,
   formatItemCountAccusative,
+  OFFICE_ISSUER_VALUE,
   type BulkDecisionState,
 } from "@/lib/billing-approvals";
 import type { ApprovalQueueRow } from "@/lib/billing-approvals.server";
@@ -50,6 +51,13 @@ function descriptionRows(text: string | null) {
   );
   return Math.min(14, Math.max(3, wrapped + 1));
 }
+
+// Pracovník, Hodiny, Datum práce + volitelně Sazba a Fakturuje.
+const cardGridColumns: Record<number, string> = {
+  3: "md:grid-cols-3",
+  4: "md:grid-cols-2 xl:grid-cols-4",
+  5: "md:grid-cols-3 xl:grid-cols-5",
+};
 
 function numberValue(value: number | null) {
   return value === null || value === undefined ? "" : String(value);
@@ -89,8 +97,10 @@ function DecisionButton({
 
 /**
  * The approval queue ("Položky ke schválení"): one card per pending work log
- * with the full description on its own line (editable, decided per card via
- * decideWorkLog), plus a selection model for bulk approve / reject
+ * with the full description on its own line (editable together with worker,
+ * hours, work date, rate and — in offices with more billing issuers — who
+ * invoices it; decided per card via decideWorkLog), plus a selection model for
+ * bulk approve / reject
  * (bulkDecideWorkLogs, confirmed in a dialog with the count and total hours).
  */
 export function ApprovalQueue({
@@ -101,6 +111,8 @@ export function ApprovalQueue({
   totals,
   capped,
   timeIncrementMinutes,
+  issuers,
+  officeIssuerName,
 }: {
   rows: ApprovalQueueRow[];
   users: Array<{ id: string; name: string }>;
@@ -109,11 +121,16 @@ export function ApprovalQueue({
   showRates: boolean;
   totals: { count: number; hours: number };
   capped: boolean;
-  /** Krok vykazování kanceláře (6 / 15 min) — krok pole „Hodiny“. */
+  /** Krok vykazování kanceláře (3 / 6 / 15 min) — krok pole „Hodiny“. */
   timeIncrementMinutes: number;
+  /** Další fakturující subjekty (id + název). Prázdné = pole „Fakturuje“ není. */
+  issuers: Array<{ id: string; name: string }>;
+  officeIssuerName: string;
 }) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirm, setConfirm] = useState<BulkMode | null>(null);
+  // "" = neměnit; řízené, aby potvrzovací dialog řekl, kdo bude fakturovat.
+  const [bulkIssuer, setBulkIssuer] = useState("");
   const [state, formAction] = useActionState(
     bulkDecideWorkLogs,
     initialBulkState,
@@ -127,6 +144,7 @@ export function ApprovalQueue({
     setConfirm(null);
     if (state.status === "ok") {
       setSelected(new Set());
+      setBulkIssuer("");
     }
   }
 
@@ -162,6 +180,15 @@ export function ApprovalQueue({
   function toggleAll(checked: boolean) {
     setSelected(checked ? new Set(rows.map((row) => row.id)) : new Set());
   }
+
+  const showIssuer = issuers.length > 0;
+  const cardGrid =
+    cardGridColumns[3 + (showRates ? 1 : 0) + (showIssuer ? 1 : 0)];
+
+  const bulkIssuerName =
+    bulkIssuer === OFFICE_ISSUER_VALUE
+      ? `${officeIssuerName} (kancelář)`
+      : (issuers.find((issuer) => issuer.id === bulkIssuer)?.name ?? null);
 
   const count = selectedRows.length;
   const countLabel = formatItemCountAccusative(count);
@@ -274,9 +301,7 @@ export function ApprovalQueue({
                         className="min-h-20 resize-y whitespace-pre-wrap break-words [field-sizing:content]"
                       />
                     </Field>
-                    <div
-                      className={`grid gap-4 ${showRates ? "md:grid-cols-3" : "md:grid-cols-2"}`}
-                    >
+                    <div className={`grid gap-4 ${cardGrid}`}>
                       <Field label="Pracovník">
                         <SelectInput name="userId" defaultValue={row.userId ?? ""}>
                           <option value="">Bez pracovníka</option>
@@ -297,6 +322,14 @@ export function ApprovalQueue({
                           required
                         />
                       </Field>
+                      <Field label="Datum práce">
+                        <TextInput
+                          name="workDate"
+                          type="date"
+                          defaultValue={row.workDate.slice(0, 10)}
+                          required
+                        />
+                      </Field>
                       {showRates ? (
                         <Field label="Sazba">
                           <TextInput
@@ -306,6 +339,32 @@ export function ApprovalQueue({
                             step="0.01"
                             defaultValue={numberValue(row.hourlyRate)}
                           />
+                        </Field>
+                      ) : null}
+                      {showIssuer ? (
+                        <Field label="Fakturuje">
+                          <SelectInput
+                            name="billingIssuerId"
+                            defaultValue={row.billingIssuerId ?? OFFICE_ISSUER_VALUE}
+                          >
+                            <option value={OFFICE_ISSUER_VALUE}>
+                              {officeIssuerName} (kancelář)
+                            </option>
+                            {issuers.map((issuer) => (
+                              <option key={issuer.id} value={issuer.id}>
+                                {issuer.name}
+                              </option>
+                            ))}
+                            {row.billingIssuerId &&
+                            !issuers.some(
+                              (issuer) => issuer.id === row.billingIssuerId,
+                            ) ? (
+                              <option value={row.billingIssuerId}>
+                                {row.billingIssuerName ?? "Archivovaný subjekt"}{" "}
+                                (archivováno)
+                              </option>
+                            ) : null}
+                          </SelectInput>
                         </Field>
                       ) : null}
                     </div>
@@ -364,6 +423,27 @@ export function ApprovalQueue({
           <p className="text-sm font-medium text-[#0e1822]" aria-live="polite">
             Vybráno: {count} · {hoursLabel}
           </p>
+          {showIssuer ? (
+            <label className="flex items-center gap-2 text-sm font-medium text-[#0e1822]">
+              Fakturuje
+              <SelectInput
+                name="billingIssuerId"
+                value={bulkIssuer}
+                onChange={(event) => setBulkIssuer(event.target.value)}
+                className="h-9 w-auto min-w-44"
+              >
+                <option value="">— neměnit —</option>
+                <option value={OFFICE_ISSUER_VALUE}>
+                  {officeIssuerName} (kancelář)
+                </option>
+                {issuers.map((issuer) => (
+                  <option key={issuer.id} value={issuer.id}>
+                    {issuer.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </label>
+          ) : null}
           <div className="flex flex-col gap-2 sm:ml-auto sm:flex-row sm:flex-wrap">
             <Button
               type="button"
@@ -409,7 +489,7 @@ export function ApprovalQueue({
               <p className="text-sm leading-6 text-[#2c3a45]">
                 {confirm === "REJECT"
                   ? `Zamítnout ${countLabel} (celkem ${hoursLabel})? Zamítnuté položky vypadnou z fakturačních podkladů.`
-                  : `Schválit ${countLabel} (celkem ${hoursLabel})? Položky se schválí s uloženými hodinami, sazbou a popisem – neuložené úpravy v kartách se nepoužijí.`}
+                  : `Schválit ${countLabel} (celkem ${hoursLabel})? Položky se schválí s uloženými hodinami, sazbou a popisem – neuložené úpravy v kartách se nepoužijí.${bulkIssuerName ? ` Fakturovat je bude: ${bulkIssuerName}.` : ""}`}
               </p>
               <div className="flex flex-wrap justify-end gap-2">
                 <Button

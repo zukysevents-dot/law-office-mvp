@@ -7,7 +7,11 @@ import { Prisma } from "@/generated/prisma/client";
 import { InvoiceStatus, VatMode } from "@/generated/prisma/enums";
 import { auditJson } from "@/lib/audit";
 import { getCurrentUser } from "@/lib/auth";
-import { BILLING_ROW_LIMIT, invoiceableWorkLogWhere } from "@/lib/billing";
+import {
+  BILLING_ROW_LIMIT,
+  billingPeriodWhere,
+  invoiceableWorkLogWhere,
+} from "@/lib/billing";
 import { computeInvoiceTotals, computeLine, round2 } from "@/lib/billing-calc";
 import {
   optionalDate,
@@ -205,7 +209,7 @@ export async function generateRetainerInvoice(formData: FormData) {
       );
     }
 
-    // Work-logy období ve scope paušálu (subjekt, příp. zúžený na projekt),
+    // Work-logy fakturačního měsíce ve scope paušálu (subjekt, příp. zúžený na projekt),
     // jen fakturovatelné (BILLABLE + APPROVED + nezafakturované). Už-zamčené
     // hodiny (i jiným paušálem) vypadnou přes invoiceableWorkLogWhere → bez
     // dvojího krytí. Deterministické pořadí určuje, co padne do paušálu.
@@ -215,7 +219,9 @@ export async function generateRetainerInvoice(formData: FormData) {
         organizationId,
         subjectId: retainer.subjectId,
         ...(retainer.projectId ? { projectId: retainer.projectId } : {}),
-        workDate: { gte, lt },
+        // Fakturační měsíc, ne datum práce: výkaz odložený na /billing do
+        // jiného měsíce patří do paušální faktury cílového měsíce.
+        ...billingPeriodWhere(year, month),
       },
       orderBy: [{ workDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       take: BILLING_ROW_LIMIT + 1,

@@ -1,5 +1,5 @@
 // Časová osa detailu úkolu („Komentáře a historie“): komentáře a události
-// úkolu (odložení / změny termínu, duplikace) v jednom seznamu, nejnovější
+// úkolu (odložení / změny termínu, duplikace, opakování) v jednom seznamu, nejnovější
 // nahoře. Čistý modul (unit testy).
 
 import { formatTaskDeadline } from "@/lib/tasks/deadline-history";
@@ -128,6 +128,28 @@ export function describeTaskEvent(
           : event.relatedTask
             ? "Úkol byl duplikován do úkolu, ke kterému nemáte přístup"
             : "Úkol byl duplikován (kopie už neexistuje)",
+        link: related,
+        detail: null,
+        tone: "duplicate",
+      };
+    case "RECURRED_FROM":
+      return {
+        title: related
+          ? "Úkol vytvořen opakováním úkolu"
+          : event.relatedTask
+            ? "Úkol vytvořen opakováním úkolu, ke kterému nemáte přístup"
+            : "Úkol vytvořen opakováním (předchozí úkol už neexistuje)",
+        link: related,
+        detail: null,
+        tone: "duplicate",
+      };
+    case "RECURRED_TO":
+      return {
+        title: related
+          ? "Vytvořen další opakovaný úkol"
+          : event.relatedTask
+            ? "Vytvořen další opakovaný úkol, ke kterému nemáte přístup"
+            : "Vytvořen další opakovaný úkol (už neexistuje)",
         link: related,
         detail: null,
         tone: "duplicate",

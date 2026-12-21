@@ -12,7 +12,10 @@ import { assertModuleEnabled } from "@/lib/entitlements";
 import { formatDate, formatMoney } from "@/lib/format";
 import { invoiceStatusLabels } from "@/lib/labels";
 import {
+  invoiceDisplayNumber,
+  invoiceIssuerName,
   invoiceListInclude,
+  invoicePaidSummary,
   isPastDue,
   type InvoiceListRow,
 } from "@/lib/invoices";
@@ -65,6 +68,7 @@ export default async function InvoicesPage({ searchParams }: InvoicesPageProps) 
             ? {
                 OR: [
                   { number: { contains: q, mode: "insensitive" } },
+                  { externalNumber: { contains: q, mode: "insensitive" } },
                   { subject: { is: { name: { contains: q, mode: "insensitive" } } } },
                 ],
               }
@@ -170,24 +174,34 @@ export default async function InvoicesPage({ searchParams }: InvoicesPageProps) 
                 <tr>
                   <th>Číslo</th>
                   <th>Klient</th>
+                  <th>Fakturuje</th>
                   <th>Vystaveno</th>
                   <th>Splatnost</th>
                   <th>Stav</th>
                   <th className="text-right">Celkem</th>
+                  <th className="text-right">Uhrazeno</th>
+                  <th className="text-right">Zbývá</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((invoice) => (
+                {rows.map((invoice) => {
+                  // Koncept ani storno nejsou pohledávka — úhrady u nich nedávají smysl.
+                  const paid =
+                    invoice.status === "DRAFT" || invoice.status === "CANCELLED"
+                      ? null
+                      : invoicePaidSummary(invoice);
+                  return (
                   <tr key={invoice.id}>
                     <td className="font-medium text-stone-950">
                       <a
                         href={`/billing/invoices/${invoice.id}`}
                         className="text-[#0e1822] underline-offset-2 hover:underline"
                       >
-                        {invoice.number ?? "Rozpracovaná"}
+                        {invoiceDisplayNumber(invoice) ?? "Rozpracovaná"}
                       </a>
                     </td>
                     <td>{invoice.subject.name}</td>
+                    <td>{invoiceIssuerName(invoice)}</td>
                     <td>{formatDate(invoice.issueDate)}</td>
                     <td>{formatDate(invoice.dueDate)}</td>
                     <td>
@@ -195,6 +209,7 @@ export default async function InvoicesPage({ searchParams }: InvoicesPageProps) 
                         <Badge tone={invoiceStatusTone(invoice.status)}>
                           {invoiceStatusLabels[invoice.status]}
                         </Badge>
+                        {invoice.external ? <Badge>Externí</Badge> : null}
                         {isPastDue(invoice) ? (
                           <Badge tone="red">Po splatnosti</Badge>
                         ) : null}
@@ -203,8 +218,15 @@ export default async function InvoicesPage({ searchParams }: InvoicesPageProps) 
                     <td className="text-right font-medium text-stone-950">
                       {formatMoney(invoice.totalCzk)}
                     </td>
+                    <td className="text-right">
+                      {paid ? formatMoney(paid.paid) : "—"}
+                    </td>
+                    <td className="text-right">
+                      {paid ? formatMoney(paid.remaining) : "—"}
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

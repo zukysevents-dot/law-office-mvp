@@ -14,6 +14,7 @@ import { RowClickNav } from "@/components/row-click-nav";
 import { Section } from "@/components/section";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import {
@@ -199,16 +200,16 @@ export default async function ProjectsPage({ searchParams }: ProjectsPageProps) 
               />
             </div>
           </Field>
-          <Field label="Klient">
-            <SelectInput name="subjectId" defaultValue={subjectId}>
-              <option value="">Všichni klienti</option>
-              {result.data.subjects.map((subject) => (
-                <option key={subject.id} value={subject.id}>
-                  {subject.name}
-                </option>
-              ))}
-            </SelectInput>
-          </Field>
+          <SearchableField
+            label="Klient"
+            name="subjectId"
+            defaultValue={subjectId}
+            emptyLabel="Všichni klienti"
+            options={result.data.subjects.map((subject) => ({
+              value: subject.id,
+              label: subject.name,
+            }))}
+          />
           <AssigneeFilterField
             value={assignee}
             teams={result.data.teams}
@@ -353,17 +354,18 @@ export default async function ProjectsPage({ searchParams }: ProjectsPageProps) 
             </Field>
           </div>
           <div className="grid gap-4 md:grid-cols-2">
-            <Field label="Klient">
-              <SelectInput name="mainSubjectId" required>
-                <option value="">Vyberte subjekt</option>
-                {result.data.subjects.map((subject) => (
-                  <option key={subject.id} value={subject.id}>
-                    {subject.name}
-                    {subject.ico ? `, IČO ${subject.ico}` : ""}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
+            <SearchableField
+              label="Klient"
+              name="mainSubjectId"
+              emptyLabel="Vyberte subjekt"
+              required
+              options={result.data.subjects.map((subject) => ({
+                value: subject.id,
+                label: subject.ico
+                  ? `${subject.name}, IČO ${subject.ico}`
+                  : subject.name,
+              }))}
+            />
             <Field label="Odpovědný uživatel">
               <SelectInput name="responsibleUserId">
                 <option value="">Bez přiřazení</option>

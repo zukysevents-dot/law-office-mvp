@@ -12,6 +12,9 @@ export const DEFAULT_VAT_RATE = 21;
 
 export const invoiceListInclude = {
   subject: { select: { id: true, name: true } },
+  issuer: { select: { legalName: true } },
+  // Just the amounts: "Uhrazeno" / "Zbývá" in the list and on /billing.
+  payments: { select: { amountCzk: true } },
 } satisfies Prisma.InvoiceInclude;
 
 export const invoiceDetailInclude = {
@@ -35,6 +38,7 @@ export const invoiceDetailInclude = {
   },
   project: { select: { id: true, name: true } },
   case: { select: { id: true, name: true, fileNumber: true } },
+  issuer: { select: { legalName: true } },
   lines: { orderBy: { position: "asc" } },
   payments: { orderBy: { paidAt: "desc" } },
   reminders: { orderBy: { sentAt: "desc" } },
@@ -90,6 +94,70 @@ export function resolvePaidStatus(
   paidCzk: number,
 ): InvoiceStatus {
   return paidCzk >= totalCzk ? InvoiceStatus.PAID : InvoiceStatus.PARTIALLY_PAID;
+}
+
+/**
+ * Invoice status after a payment was removed (deletePayment): nothing paid →
+ * back to ISSUED, otherwise the same rule as after recording a payment.
+ */
+export function statusAfterPaymentRemoval(
+  totalCzk: number,
+  paidCzk: number,
+): InvoiceStatus {
+  // shortcut: an invoice that was SENT before its first payment returns to ISSUED (the SENT step is not stored separately); track sentAt if that ever matters.
+  return paidCzk <= 0
+    ? InvoiceStatus.ISSUED
+    : resolvePaidStatus(totalCzk, paidCzk);
+}
+
+/** Paid so far and what is left (never negative) — list, detail and /billing. */
+export function invoicePaidSummary(invoice: {
+  totalCzk: { toString(): string } | number;
+  payments: Array<{ amountCzk: { toString(): string } | number }>;
+}): { paid: number; remaining: number } {
+  const paid =
+    Math.round(
+      invoice.payments.reduce((sum, p) => sum + Number(p.amountCzk.toString()), 0) *
+        100,
+    ) / 100;
+  const remaining = Math.round((Number(invoice.totalCzk.toString()) - paid) * 100) / 100;
+  return { paid, remaining: Math.max(0, remaining) };
+}
+
+/**
+ * Number shown for an invoice. An external invoice (issued outside the app,
+ * recorded here by "Označit jako vyfakturované") has no office number — its
+ * own document number, when the user typed one, stands in. Null = a draft.
+ */
+export function invoiceDisplayNumber(invoice: {
+  number: string | null;
+  external: boolean;
+  externalNumber: string | null;
+}): string | null {
+  return (
+    invoice.number ??
+    invoice.externalNumber ??
+    (invoice.external ? "Externí faktura" : null)
+  );
+}
+
+export const EXTERNAL_INVOICE_MESSAGE =
+  "Externí faktura je jen evidovaná – doklad vystavil jiný systém, tady ji nelze tisknout, exportovat ani odesílat.";
+
+/** "Fakturuje": the chosen issuer, the frozen supplier of an issued invoice, else the office. */
+export function invoiceIssuerName(invoice: {
+  issuer: { legalName: string } | null;
+  supplierSnapshot?: unknown;
+}): string {
+  const snapshot = invoice.supplierSnapshot;
+  const frozen =
+    snapshot && typeof snapshot === "object" && "legalName" in snapshot
+      ? snapshot.legalName
+      : null;
+  return (
+    invoice.issuer?.legalName ??
+    (typeof frozen === "string" && frozen ? frozen : "Kancelář")
+  );
 }
 
 type InvoiceableWorkLogState = {

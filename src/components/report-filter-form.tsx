@@ -1,5 +1,6 @@
 import { Field, SelectInput, TextInput } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { legalAreaOptions } from "@/lib/labels";
 import type { ReportFilterOptions } from "@/lib/reporting/options";
 import type { ReportFilters } from "@/lib/reporting/filters";
@@ -16,37 +17,38 @@ export function ReportFilterForm({
   return (
     <form className="grid gap-4">
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        <Field label="Subjekt">
-          <SelectInput name="subjectId" defaultValue={filters.subjectId}>
-            <option value="">Všechny subjekty</option>
-            {options.subjects.map((subject) => (
-              <option key={subject.id} value={subject.id}>
-                {subject.name}
-                {subject.ico ? `, IČO ${subject.ico}` : ""}
-              </option>
-            ))}
-          </SelectInput>
-        </Field>
-        <Field label="Projekt">
-          <SelectInput name="projectId" defaultValue={filters.projectId}>
-            <option value="">Všechny projekty</option>
-            {options.projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-          </SelectInput>
-        </Field>
-        <Field label="Případ">
-          <SelectInput name="caseId" defaultValue={filters.caseId}>
-            <option value="">Všechny případy</option>
-            {options.cases.map((legalCase) => (
-              <option key={legalCase.id} value={legalCase.id}>
-                {legalCase.name} / {legalCase.project.name}
-              </option>
-            ))}
-          </SelectInput>
-        </Field>
+        <SearchableField
+          label="Subjekt"
+          name="subjectId"
+          defaultValue={filters.subjectId}
+          emptyLabel="Všechny subjekty"
+          options={options.subjects.map((subject) => ({
+            value: subject.id,
+            label: subject.ico
+              ? `${subject.name}, IČO ${subject.ico}`
+              : subject.name,
+          }))}
+        />
+        <SearchableField
+          label="Projekt"
+          name="projectId"
+          defaultValue={filters.projectId}
+          emptyLabel="Všechny projekty"
+          options={options.projects.map((project) => ({
+            value: project.id,
+            label: project.name,
+          }))}
+        />
+        <SearchableField
+          label="Případ"
+          name="caseId"
+          defaultValue={filters.caseId}
+          emptyLabel="Všechny případy"
+          options={options.cases.map((legalCase) => ({
+            value: legalCase.id,
+            label: `${legalCase.name} / ${legalCase.project.name}`,
+          }))}
+        />
         <Field label="Pracovník">
           <SelectInput name="userId" defaultValue={filters.userId}>
             <option value="">Všichni pracovníci</option>

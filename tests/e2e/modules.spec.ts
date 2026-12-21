@@ -21,6 +21,7 @@ const modules: Array<{
   { route: "/tasks/my", heading: "Moje úkoly", section: "Moje úkoly" },
   { route: "/tasks/archive", heading: "Archiv úkolů", section: "Archivované úkoly" },
   { route: "/work-logs", heading: "Výkazy práce", section: "Seznam výkazů práce" },
+  { route: "/work-logs/my", heading: "Moje výkazy", section: "Seznam výkazů práce" },
   {
     route: "/work-logs/timesheet",
     heading: "Výkaz práce pro klienta",

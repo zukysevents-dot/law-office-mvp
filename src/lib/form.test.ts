@@ -136,6 +136,16 @@ test("safeInternalRedirectPath: rejects backslash origin confusion", () => {
   );
 });
 
+test("safeInternalRedirectPath: rejects paths that normalize to protocol-relative", () => {
+  for (const value of [
+    "/.//evil.example/x",
+    "/a/..//evil.example",
+    "/%2e//evil.example",
+  ]) {
+    assert.equal(safeInternalRedirectPath(value, "/references"), "/references");
+  }
+});
+
 test("safeInternalRedirectPath: falls back for absent or non-string values", () => {
   assert.equal(safeInternalRedirectPath(null, "/references"), "/references");
   assert.equal(safeInternalRedirectPath(42, "/references"), "/references");

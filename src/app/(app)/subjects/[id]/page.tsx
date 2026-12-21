@@ -2,13 +2,18 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import type { Prisma } from "@/generated/prisma/client";
-import { archiveSubject, restoreSubject } from "@/app/actions/subjects";
+import {
+  archiveSubject,
+  deleteSubject,
+  restoreSubject,
+} from "@/app/actions/subjects";
 import { AresNotice } from "@/components/ares-notice";
 import { AresVerifyButton } from "@/components/ares-verify-button";
 import { ArchiveActionForm } from "@/components/archive-action-form";
 import { ArchiveNotice } from "@/components/archive-notice";
 import { CompanyRiskNotice } from "@/components/company-risk-notice";
 import { ComposeEmailButton } from "@/components/compose-email-button";
+import { ConfirmSubmitButton } from "@/components/confirm-submit-button";
 import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
 import { SharepointFolderField } from "@/components/sharepoint-folder-field";
@@ -58,6 +63,10 @@ import { redactBirthNumberQuery } from "@/lib/subjects/birth-number";
 import { mergeLegacyEmail } from "@/lib/subjects/contacts";
 import { composePersonName } from "@/lib/subjects/person-name";
 import { mergeLegacyStatutory } from "@/lib/subjects/statutory";
+import {
+  hasSubjectDeleteBlockers,
+  subjectDeleteBlockerSelect,
+} from "@/lib/subjects/subject-delete";
 import { isSafeHttpUrl } from "@/lib/utils";
 import { AccessDenied } from "@/components/access-denied";
 import { canAccessModule, moduleAccessDenial } from "@/lib/module-access.server";
@@ -315,11 +324,29 @@ async function loadSubject(id: string) {
       ])
     : [[], []];
 
+  const canArchive = canArchiveRecords(currentUser);
+  const canEdit = subject
+    ? canEditRecord(currentUser, "Subject", subject)
+    : false;
+  // Permanent delete only for a subject nothing is linked to. Counted over ALL
+  // linked records (not just the ones this user sees) and only for users who
+  // could delete at all; the action repeats the same check.
+  const deleteBlockers =
+    subject && canArchive && canEdit
+      ? await prisma.subject.findUnique({
+          where: { id: subject.id },
+          select: subjectDeleteBlockerSelect,
+        })
+      : null;
+
   return {
     subject,
     visibleLinked,
-    canArchive: canArchiveRecords(currentUser),
-    canEdit: subject ? canEditRecord(currentUser, "Subject", subject) : false,
+    canArchive,
+    canEdit,
+    canDelete: deleteBlockers
+      ? !hasSubjectDeleteBlockers(deleteBlockers)
+      : false,
     canAml,
     aml,
     portalEnabled,
@@ -387,6 +414,7 @@ export default async function SubjectDetailPage({
       visibleLinked: [],
       canArchive: false,
       canEdit: false,
+      canDelete: false,
       canAml: false,
       aml: null,
       portalEnabled: false,
@@ -412,6 +440,7 @@ export default async function SubjectDetailPage({
     visibleLinked,
     canArchive,
     canEdit,
+    canDelete,
     canAml,
     aml,
     portalEnabled,
@@ -485,10 +514,29 @@ export default async function SubjectDetailPage({
                   mode={subject.archivedAt ? "restore" : "archive"}
                 />
               ) : null}
+              {canDelete ? (
+                <form action={deleteSubject} className="inline-flex">
+                  <input type="hidden" name="id" value={subject.id} />
+                  <ConfirmSubmitButton
+                    message="Opravdu chcete subjekt trvale smazat? Tuto akci nelze vrátit."
+                    pendingLabel="Mažu…"
+                  >
+                    Smazat subjekt
+                  </ConfirmSubmitButton>
+                </form>
+              ) : null}
             </>
           ) : null
         }
       />
+      {/* „Smazat subjekt“ chybí kvůli vazbám — říct proč, ať to nevypadá,
+          že mazání neexistuje. */}
+      {subject && canArchive && canEdit && !canDelete ? (
+        <p className="text-sm text-[#566673] sm:text-right">
+          Trvalé smazání je možné jen u subjektu bez navázaných záznamů. Tento
+          subjekt je má, proto ho lze jen archivovat.
+        </p>
+      ) : null}
       <DatabaseNotice
         databaseReady={result.databaseReady}
         error={result.error}

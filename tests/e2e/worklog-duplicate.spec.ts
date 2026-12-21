@@ -3,6 +3,8 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   e2eName,
   expectNoErrorPage,
+  expectOptionCount,
+  openCombobox,
   pageAs,
   submitAndAwaitAction,
 } from "./support/helpers";
@@ -127,6 +129,31 @@ test.describe("duplikace výkazu práce", () => {
     await expect(dialog.getByLabel("Hodiny")).toHaveValue("2");
   });
 
+  test("úprava z vyfiltrovaného seznamu se po uložení vrátí na stejné filtry", async ({
+    page,
+  }) => {
+    const description = e2eName("editfiltr");
+    const filtered = "/work-logs?dateFrom=2026-07-18&dateTo=2026-07-18";
+    await createWorkLog(page, { description, date: "2026-07-18", hours: "1" });
+
+    await page.goto(filtered);
+    await rowWith(page, description).getByRole("link", { name: "Upravit" }).click();
+    await expect(page).toHaveURL(/\/work-logs\/[^/]+\/edit\?returnTo=/);
+    await expect(page.getByRole("link", { name: "Zpět na výkazy" })).toHaveAttribute(
+      "href",
+      filtered,
+    );
+    await page.getByLabel("Popis", { exact: true }).fill(`${description}-upraveno`);
+    await submitAndAwaitAction(
+      page,
+      page.getByRole("button", { name: "Uložit výkaz" }),
+    );
+    await expect(page).toHaveURL(
+      /\/work-logs\?dateFrom=2026-07-18&dateTo=2026-07-18$/,
+    );
+    await expect(rowWith(page, `${description}-upraveno`)).toHaveCount(1);
+  });
+
   test("koncipient duplikuje vlastní výkaz bez pole Sazba", async ({ browser }) => {
     const page = await pageAs(browser, "trainee");
     const description = e2eName("dupkonc");
@@ -165,5 +192,115 @@ test.describe("duplikace výkazu práce", () => {
       ),
     ).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Vytvořit výkaz" })).toBeVisible();
+  });
+});
+
+test.describe("rychlé založení projektu a případu z výkazu práce", () => {
+  test("Nový projekt a Nový případ v dialogu zachovají rozepsaný výkaz a vyberou se", async ({
+    page,
+  }) => {
+    const description = e2eName("qpopis");
+    const projectName = e2eName("qprojekt");
+    const caseName = e2eName("qpripad");
+
+    await page.goto("/work-logs?new=1", { waitUntil: "networkidle" });
+    const dialog = page.getByRole("dialog", { name: "Nový výkaz práce" });
+    await expect(dialog).toBeVisible();
+    const subject = dialog.getByLabel("Subjekt", { exact: true });
+    const project = dialog.getByLabel("Projekt", { exact: true });
+    const legalCase = dialog.getByLabel("Případ", { exact: true });
+    const newProject = dialog.getByRole("button", { name: "Nový projekt" });
+    const newCase = dialog.getByRole("button", { name: "Nový případ" });
+    const expectDraftKept = async () => {
+      await expect(dialog).toBeVisible();
+      await expect(page).toHaveURL(/[?&]new=1/);
+      await expect(dialog.getByLabel("Datum práce")).toHaveValue("2026-07-20");
+      await expect(dialog.getByLabel("Hodiny")).toHaveValue("1.5");
+      await expect(dialog.getByLabel("Popis práce")).toHaveValue(description);
+    };
+
+    // Rozepsaný výkaz — nesmí se ztratit ani odeslat.
+    await dialog.getByLabel("Datum práce").fill("2026-07-20");
+    await dialog.getByLabel("Hodiny").fill("1.5");
+    await dialog.getByLabel("Popis práce").fill(description);
+
+    // Projekt potřebuje subjekt, případ projekt.
+    await expect(newProject).toBeDisabled();
+    await expect(newCase).toBeDisabled();
+    // První skutečný subjekt (volba 0 je prázdná hodnota). Vyhledávací výběr
+    // má jako hodnotu text zvolené volby.
+    await (await openCombobox(subject)).nth(1).click();
+    const subjectName = await subject.inputValue();
+    expect(subjectName).not.toBe("");
+
+    // Enter v poli názvu založí projekt, výkaz se neodešle.
+    await newProject.click();
+    const projectInput = dialog.getByLabel("Název nového projektu");
+    await projectInput.fill(projectName);
+    await Promise.all([
+      page.waitForResponse((res) => res.request().method() === "POST"),
+      projectInput.press("Enter"),
+    ]);
+    await expect(project).toHaveValue(projectName);
+    await expect(
+      dialog.getByText(`Projekt „${projectName}“ byl vytvořen a vybrán.`),
+    ).toBeVisible();
+    await expect(projectInput).toHaveCount(0);
+    await expect(subject).toHaveValue(subjectName);
+    await expectDraftKept();
+    // Po obnovení dat ze serveru je projekt v nabídce jen jednou.
+    await expectOptionCount(project, projectName, 1);
+
+    // Tlačítkem „Vytvořit“ se založí případ v novém projektu.
+    await newCase.click();
+    await dialog.getByLabel("Název nového případu").fill(caseName);
+    await submitAndAwaitAction(
+      page,
+      dialog.getByRole("button", { name: "Vytvořit", exact: true }),
+    );
+    await expect(legalCase).toHaveValue(new RegExp(caseName));
+    await expect(project).toHaveValue(projectName);
+    await expectOptionCount(legalCase, caseName, 1);
+    await expectDraftKept();
+
+    await submitAndAwaitAction(
+      page,
+      dialog.getByRole("button", { name: "Vytvořit výkaz" }),
+    );
+    await expect(dialog).toBeHidden();
+    await expectNoErrorPage(page);
+    await ensureDescriptionColumn(page);
+    await expect(rowWith(page, description)).toHaveCount(1);
+
+    // Úprava výkazu nabízí totéž a nový projekt i případ jsou vybrané.
+    await rowWith(page, description).getByRole("link", { name: "Upravit" }).click();
+    await expect(page).toHaveURL(/\/work-logs\/[^/]+\/edit/);
+    await expect(page.getByLabel("Projekt", { exact: true })).toHaveValue(projectName);
+    await expect(page.getByLabel("Případ", { exact: true })).toHaveValue(
+      new RegExp(caseName),
+    );
+    await expect(page.getByRole("button", { name: "Nový projekt" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Nový případ" })).toBeEnabled();
+  });
+
+  test("Esc v poli názvu zavře jen rychlé založení, dialog výkazu zůstane", async ({
+    page,
+  }) => {
+    await page.goto("/work-logs?new=1", { waitUntil: "networkidle" });
+    const dialog = page.getByRole("dialog", { name: "Nový výkaz práce" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Popis práce").fill("rozepsáno");
+    await (await openCombobox(dialog.getByLabel("Subjekt", { exact: true })))
+      .nth(1)
+      .click();
+    await dialog.getByRole("button", { name: "Nový projekt" }).click();
+    const input = dialog.getByLabel("Název nového projektu");
+    await input.fill("nezaloží se");
+    await input.press("Escape");
+
+    await expect(input).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel("Popis práce")).toHaveValue("rozepsáno");
+    await expect(dialog.getByRole("button", { name: "Nový projekt" })).toBeFocused();
   });
 });

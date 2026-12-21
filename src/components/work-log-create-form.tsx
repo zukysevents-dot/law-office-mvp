@@ -87,6 +87,15 @@ export function WorkLogCreateForm({
         defaultProjectId={prefill?.projectId}
         defaultCaseId={prefill?.caseId}
         defaultTaskId={prefill?.taskId}
+        // U výkazu k úkolu je projekt i případ daný úkolem; nový by vazbu na úkol zrušil.
+        quickCreate={
+          prefill?.taskId
+            ? undefined
+            : {
+                project: options.canCreateProject,
+                case: options.canCreateCase,
+              }
+        }
       />
       <div
         className={

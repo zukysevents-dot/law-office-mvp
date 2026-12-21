@@ -31,6 +31,7 @@ export async function saveBillingProfile(formData: FormData) {
     address: optionalString(formData, "address"),
     bankAccount: optionalString(formData, "bankAccount"),
     iban: optionalString(formData, "iban"),
+    registrationNote: optionalString(formData, "registrationNote"),
     vatPayer: checkboxValue(formData, "vatPayer"),
     defaultDueDays: Math.max(
       0,

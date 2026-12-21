@@ -1,6 +1,7 @@
 import { createReference } from "@/app/actions/references";
 import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { legalAreaOptions } from "@/lib/labels";
 
 type Option = {
@@ -53,42 +54,41 @@ export function ReferenceForm({
       {!fixedProjectId || !fixedCaseId || !fixedSubjectId ? (
         <div className="grid gap-4 md:grid-cols-3">
           {!fixedProjectId ? (
-            <Field label="Projekt">
-              <SelectInput name="projectId" defaultValue="">
-                <option value="">Bez projektu</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
+            <SearchableField
+              label="Projekt"
+              name="projectId"
+              emptyLabel="Bez projektu"
+              options={projects.map((project) => ({
+                value: project.id,
+                label: project.name,
+              }))}
+            />
           ) : null}
           {!fixedCaseId ? (
-            <Field label="Případ">
-              <SelectInput name="caseId" defaultValue="">
-                <option value="">Bez případu</option>
-                {cases.map((legalCase) => (
-                  <option key={legalCase.id} value={legalCase.id}>
-                    {legalCase.name}
-                    {legalCase.project ? ` / ${legalCase.project.name}` : ""}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
+            <SearchableField
+              label="Případ"
+              name="caseId"
+              emptyLabel="Bez případu"
+              options={cases.map((legalCase) => ({
+                value: legalCase.id,
+                label: legalCase.project
+                  ? `${legalCase.name} / ${legalCase.project.name}`
+                  : legalCase.name,
+              }))}
+            />
           ) : null}
           {!fixedSubjectId ? (
-            <Field label="Subjekt">
-              <SelectInput name="subjectId" defaultValue="">
-                <option value="">Bez subjektu</option>
-                {subjects.map((subject) => (
-                  <option key={subject.id} value={subject.id}>
-                    {subject.name}
-                    {subject.ico ? `, IČO ${subject.ico}` : ""}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
+            <SearchableField
+              label="Subjekt"
+              name="subjectId"
+              emptyLabel="Bez subjektu"
+              options={subjects.map((subject) => ({
+                value: subject.id,
+                label: subject.ico
+                  ? `${subject.name}, IČO ${subject.ico}`
+                  : subject.name,
+              }))}
+            />
           ) : null}
         </div>
       ) : null}

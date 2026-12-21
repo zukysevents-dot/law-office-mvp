@@ -2,6 +2,7 @@ import { createTask } from "@/app/actions/tasks";
 import { CascadingMatterSelect } from "@/components/cascading-matter-select";
 import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field";
 import { TaskPeopleFields } from "@/components/task-people-fields";
+import { TaskRecurrenceFields } from "@/components/task-recurrence-fields";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { pragueTodayIso } from "@/lib/deadlines";
 import {
@@ -104,6 +105,8 @@ export function TaskCreateForm({
           <TextInput name="deadline" type="date" defaultValue={prefill?.deadline ?? ""} />
         </Field>
       </div>
+      {/* Duplikát pravidlo opakování záměrně nepřebírá. */}
+      <TaskRecurrenceFields />
       <Field label="Krátký popis">
         <TextInput
           name="shortDescription"
