@@ -13,6 +13,7 @@ import {
   CalendarDays,
   CalendarOff,
   CalendarRange,
+  ClipboardList,
   Clock3,
   Archive,
   FileSpreadsheet,
@@ -126,6 +127,7 @@ const navSections: NavSection[] = [
       { href: "/tasks/my", label: "Moje úkoly", icon: ListChecks, permission: "module.tasks" },
       { href: "/tasks/archive", label: "Archiv úkolů", icon: Archive, permission: "module.tasks" },
       { href: "/work-logs", label: "Výkazy práce", icon: Clock3, permission: "module.workLogs" },
+      { href: "/work-logs/my", label: "Moje výkazy", icon: ClipboardList, permission: "module.workLogs" },
       {
         href: "/feedback",
         label: "Zpětná vazba",

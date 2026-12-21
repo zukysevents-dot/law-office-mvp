@@ -6,11 +6,15 @@ import { InvoiceStatus, VatMode } from "@/generated/prisma/enums";
 import {
   areLockedWorkLogsInvoiceable,
   formatInvoiceNumber,
+  invoiceDisplayNumber,
+  invoiceIssuerName,
   invoiceLineWorkLogIds,
+  invoicePaidSummary,
   isDraft,
   isPastDue,
   normalizeInvoiceMatter,
   resolvePaidStatus,
+  statusAfterPaymentRemoval,
   vatModeForProfile,
 } from "./invoices";
 
@@ -161,6 +165,50 @@ test("resolvePaidStatus: exact full amount flips to PAID (boundary)", () => {
 test("resolvePaidStatus: overpayment is still PAID", () => {
   // Overpayment (25000 > 24200) must not regress to PARTIALLY_PAID.
   assert.equal(resolvePaidStatus(24200, 25000), InvoiceStatus.PAID);
+});
+
+test("statusAfterPaymentRemoval: bez úhrad zpět na ISSUED, jinak podle součtu", () => {
+  assert.equal(statusAfterPaymentRemoval(24200, 0), InvoiceStatus.ISSUED);
+  assert.equal(statusAfterPaymentRemoval(24200, 5000), InvoiceStatus.PARTIALLY_PAID);
+  // Smazána jedna ze dvou úhrad, zbylá fakturu stále kryje.
+  assert.equal(statusAfterPaymentRemoval(24200, 24200), InvoiceStatus.PAID);
+});
+
+test("invoicePaidSummary: součet úhrad a zbytek, přeplatek není záporný zbytek", () => {
+  assert.deepEqual(
+    invoicePaidSummary({
+      totalCzk: "1000.10",
+      payments: [{ amountCzk: "300.05" }, { amountCzk: 200 }],
+    }),
+    { paid: 500.05, remaining: 500.05 },
+  );
+  assert.deepEqual(
+    invoicePaidSummary({ totalCzk: 100, payments: [{ amountCzk: 150 }] }),
+    { paid: 150, remaining: 0 },
+  );
+});
+
+test("invoiceDisplayNumber: číslo z řady, jinak externí číslo, externí bez čísla, koncept null", () => {
+  const base = { number: null, external: false, externalNumber: null };
+  assert.equal(invoiceDisplayNumber({ ...base, number: "AK_2026_12_0001" }), "AK_2026_12_0001");
+  assert.equal(
+    invoiceDisplayNumber({ ...base, external: true, externalNumber: "FV-77" }),
+    "FV-77",
+  );
+  assert.equal(invoiceDisplayNumber({ ...base, external: true }), "Externí faktura");
+  assert.equal(invoiceDisplayNumber(base), null);
+});
+
+test("invoiceIssuerName: zvolený subjekt, jinak zmrazený dodavatel, jinak kancelář", () => {
+  assert.equal(
+    invoiceIssuerName({ issuer: { legalName: "JUDr. Nová" }, supplierSnapshot: null }),
+    "JUDr. Nová",
+  );
+  assert.equal(
+    invoiceIssuerName({ issuer: null, supplierSnapshot: { legalName: "AK s.r.o." } }),
+    "AK s.r.o.",
+  );
+  assert.equal(invoiceIssuerName({ issuer: null, supplierSnapshot: null }), "Kancelář");
 });
 
 test("resolvePaidStatus: tiny partial payment is PARTIALLY_PAID", () => {

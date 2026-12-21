@@ -13,6 +13,7 @@ import { ArchiveActionForm } from "@/components/archive-action-form";
 import { ArchiveNotice } from "@/components/archive-notice";
 import { AssigneeSection } from "@/components/assignee-section";
 import { CaseDeadlinesSection } from "@/components/case-deadlines-section";
+import { deadlineDetailsSelect } from "@/components/deadlines/deadline-details";
 import { deadlineExtensionsSelect } from "@/components/deadlines/deadline-extension-history";
 import { DueDateText } from "@/components/due-date-text";
 import { CaseDocumentsSection } from "@/components/case-documents-section";
@@ -24,10 +25,12 @@ import { Field, SelectInput, TextArea } from "@/components/form-field";
 import { PageHeader } from "@/components/page-header";
 import { ReferenceForm } from "@/components/reference-form";
 import { Section } from "@/components/section";
+import { WorkLogTotals } from "@/components/work-log-totals";
 import { SharepointFolderField } from "@/components/sharepoint-folder-field";
 import { SharepointNotice } from "@/components/sharepoint-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ModuleKey, SubjectRole } from "@/generated/prisma/enums";
@@ -78,6 +81,10 @@ import {
 import { subjectRoleTone, taskDueDateState } from "@/lib/status-tones";
 import { AccessDenied } from "@/components/access-denied";
 import { canAccessModule, moduleAccessDenial } from "@/lib/module-access.server";
+import {
+  emptyWorkLogTotals,
+  loadWorkLogTotals,
+} from "@/lib/work-logs/totals";
 
 export const dynamic = "force-dynamic";
 
@@ -149,6 +156,11 @@ async function loadCase(id: string) {
           take: 100,
           select: {
             id: true,
+            // organizationId + userId: canEditRecord u odkazu „Upravit“.
+            organizationId: true,
+            userId: true,
+            // Vyfakturovaný výkaz je zamčený fakturou — bez „Upravit“.
+            invoicedAt: true,
             workDate: true,
             hours: true,
             description: true,
@@ -197,6 +209,21 @@ async function loadCase(id: string) {
     canEdit: canEditAuthoredEntry(currentUser, comment),
   }));
 
+  // Výkazy: úprava, souhrn a odkaz na seznam jen s přístupem do Výkazů práce.
+  const canOpenWorkLogs =
+    legalCase != null &&
+    (await canAccessModule(currentUser, "module.workLogs"));
+  const workLogTotals = canOpenWorkLogs
+    ? await loadWorkLogTotals(
+        prisma,
+        andWhere(
+          { caseId: id, archivedAt: null },
+          workLogVisibilityWhere(currentUser),
+        ),
+        canViewRates(currentUser),
+      )
+    : emptyWorkLogTotals;
+
   const deadlinesEnabled =
     legalCase != null &&
     (await canAccessModule(currentUser, "module.deadlines"));
@@ -221,6 +248,7 @@ async function loadCase(id: string) {
             responsibleUser: { select: { name: true } },
             completedBy: { select: { name: true } },
             extensions: deadlineExtensionsSelect,
+            ...deadlineDetailsSelect,
           },
         }),
         prisma.courtHearing.findMany({
@@ -313,6 +341,16 @@ async function loadCase(id: string) {
     canArchive: canArchiveRecords(currentUser),
     canEdit: legalCase ? canEditRecord(currentUser, "Case", legalCase) : false,
     canManageReferences: canManageReferences(currentUser),
+    canOpenWorkLogs,
+    workLogTotals,
+    editableWorkLogIds: canOpenWorkLogs
+      ? (legalCase?.workLogs ?? [])
+          .filter(
+            (log) =>
+              !log.invoicedAt && canEditRecord(currentUser, "WorkLog", log),
+          )
+          .map((log) => log.id)
+      : [],
     deadlinesEnabled,
     deadlines,
     archivedDeadlineCount,
@@ -339,6 +377,9 @@ const emptyCaseDetail: CaseDetailData = {
   canArchive: false,
   canEdit: false,
   canManageReferences: false,
+  canOpenWorkLogs: false,
+  workLogTotals: emptyWorkLogTotals,
+  editableWorkLogIds: [],
   deadlinesEnabled: false,
   deadlines: [],
   archivedDeadlineCount: 0,
@@ -384,6 +425,9 @@ export default async function CaseDetailPage({
     canArchive,
     canEdit,
     canManageReferences,
+    canOpenWorkLogs,
+    workLogTotals,
+    editableWorkLogIds,
     deadlinesEnabled,
     deadlines,
     archivedDeadlineCount,
@@ -593,17 +637,18 @@ export default async function CaseDetailPage({
                 <input type="hidden" name="caseId" value={legalCase.id} />
                 <input type="hidden" name="projectId" value={legalCase.project.id} />
                 <div className="grid gap-4 md:grid-cols-2">
-                  <Field label="Subjekt">
-                    <SelectInput name="subjectId" required>
-                      <option value="">Vyberte subjekt</option>
-                      {subjects.map((subject) => (
-                        <option key={subject.id} value={subject.id}>
-                          {subject.name}
-                          {subject.ico ? `, IČO ${subject.ico}` : ""}
-                        </option>
-                      ))}
-                    </SelectInput>
-                  </Field>
+                  <SearchableField
+                    label="Subjekt"
+                    name="subjectId"
+                    emptyLabel="Vyberte subjekt"
+                    required
+                    options={subjects.map((subject) => ({
+                      value: subject.id,
+                      label: subject.ico
+                        ? `${subject.name}, IČO ${subject.ico}`
+                        : subject.name,
+                    }))}
+                  />
                   <Field label="Role subjektu">
                     <SelectInput name="role" defaultValue="CLIENT">
                       {options.subjectRoles.map((role) => (
@@ -683,6 +728,22 @@ export default async function CaseDetailPage({
             )}
           </Section>
           <Section title="Výkazy práce případu">
+            {canOpenWorkLogs ? (
+              <div className="flex flex-wrap items-start justify-between gap-x-4">
+                <WorkLogTotals
+                  totals={workLogTotals}
+                  shownCount={legalCase.workLogs.length}
+                  label="Celkem za případ"
+                />
+                <ButtonLink
+                  href={`/work-logs?caseId=${legalCase.id}`}
+                  variant="secondary"
+                  className="mb-3 h-8 px-3"
+                >
+                  Všechny výkazy případu
+                </ButtonLink>
+              </div>
+            ) : null}
             {legalCase.workLogs.length > 0 ? (
               <div className="table-scroll">
                 <table className="w-max min-w-full table-auto">
@@ -693,6 +754,7 @@ export default async function CaseDetailPage({
                       <th>Úkol</th>
                       <th>Hodiny</th>
                       <th>Popis</th>
+                      {editableWorkLogIds.length > 0 ? <th>Akce</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -714,6 +776,19 @@ export default async function CaseDetailPage({
                         </td>
                         <td>{formatHours(log.hours)}</td>
                         <td className="max-w-md">{log.description ?? "—"}</td>
+                        {editableWorkLogIds.length > 0 ? (
+                          <td>
+                            {editableWorkLogIds.includes(log.id) ? (
+                              <ButtonLink
+                                href={`/work-logs/${log.id}/edit?returnTo=${encodeURIComponent(`/cases/${legalCase.id}`)}`}
+                                variant="ghost"
+                                className="h-8 px-3"
+                              >
+                                Upravit
+                              </ButtonLink>
+                            ) : null}
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                   </tbody>

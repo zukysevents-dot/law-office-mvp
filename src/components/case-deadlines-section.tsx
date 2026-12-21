@@ -6,6 +6,10 @@ import {
   createCourtHearing,
   createDeadline,
 } from "@/app/actions/deadlines";
+import {
+  DeadlineDetails,
+  type DeadlineDetailsRow,
+} from "@/components/deadlines/deadline-details";
 import { DeadlineExtendDialog } from "@/components/deadlines/deadline-extend-dialog";
 import {
   DeadlineExtensionHistory,
@@ -37,7 +41,7 @@ type DeadlineRow = {
   responsibleUser: { name: string } | null;
   completedBy: { name: string } | null;
   extensions: DeadlineExtensionRow[];
-};
+} & DeadlineDetailsRow;
 
 type HearingRow = {
   id: string;
@@ -103,6 +107,7 @@ export function CaseDeadlinesSection({
                     >
                       <td className="font-medium text-stone-950">
                         {deadline.title}
+                        <DeadlineDetails deadline={deadline} />
                       </td>
                       <td>
                         <Badge tone={deadlineTypeTone(deadline.type)}>

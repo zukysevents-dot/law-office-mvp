@@ -9,14 +9,21 @@ import { auditCreateData, auditJson } from "@/lib/audit";
 import { getCurrentUser } from "@/lib/auth";
 import { requiredString } from "@/lib/form";
 import {
+  andWhere,
+  assertCanArchiveRecords,
   assertCanEditRecord,
   assertCanManageSubjects,
   canViewRates,
+  subjectVisibilityWhere,
 } from "@/lib/permissions";
 import { getPrisma } from "@/lib/prisma";
 import { diffChildRows, rowChanged } from "@/lib/subjects/child-rows";
 import type { ContactRow } from "@/lib/subjects/contacts";
 import type { StatutoryRow } from "@/lib/subjects/statutory";
+import {
+  hasSubjectDeleteBlockers,
+  subjectDeleteBlockerSelect,
+} from "@/lib/subjects/subject-delete";
 import { parseSubjectForm, subjectWriteData } from "@/lib/subjects/subject-input";
 import { assertCanAccessModule } from "@/lib/module-access.server";
 
@@ -331,4 +338,55 @@ export async function archiveSubject(formData: FormData) {
 
 export async function restoreSubject(formData: FormData) {
   await setSubjectArchived(formData, false);
+}
+
+// Permanent delete of a subject entered by mistake. Allowed only while nothing
+// is linked to it (src/lib/subjects/subject-delete.ts); anything with history
+// can only be archived. Same people as archive, who may also edit the subject.
+export async function deleteSubject(formData: FormData) {
+  const prisma = getPrisma();
+  const currentUser = await getCurrentUser();
+  await assertCanAccessModule(currentUser, "module.subjects");
+  assertCanArchiveRecords(currentUser);
+  const subjectId = requiredString(formData, "id");
+
+  await prisma.$transaction(async (tx) => {
+    // Row lock first: a work log, document, … being linked to this subject at
+    // the same moment waits for this transaction (and then fails on the
+    // missing subject) instead of slipping in between the check and the delete.
+    await tx.$queryRaw`SELECT id FROM "subjects" WHERE id = ${subjectId} FOR UPDATE`;
+    const subject = await tx.subject.findFirst({
+      where: andWhere({ id: subjectId }, subjectVisibilityWhere(currentUser)),
+      include: {
+        // The subject's own card goes with it (cascade) — kept in the audit row.
+        contacts: true,
+        statutoryBodies: true,
+        contactPersons: true,
+        ...subjectDeleteBlockerSelect,
+      },
+    });
+    if (!subject) {
+      throw new Error("Subjekt nenalezen.");
+    }
+    assertCanEditRecord(currentUser, "Subject", subject);
+    if (hasSubjectDeleteBlockers(subject)) {
+      throw new Error("Subjekt má navázané záznamy, lze ho pouze archivovat.");
+    }
+
+    await tx.subject.delete({ where: { id: subject.id } });
+    await tx.auditLog.create({
+      data: auditCreateData({
+        organizationId: subject.organizationId,
+        entityType: "Subject",
+        entityId: subject.id,
+        action: "DELETE",
+        changedById: currentUser.id,
+        oldValue: auditJson(subject),
+      }),
+    });
+  });
+
+  revalidatePath("/subjects");
+  revalidatePath(`/subjects/${subjectId}`);
+  redirect("/subjects");
 }

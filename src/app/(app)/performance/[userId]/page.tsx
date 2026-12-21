@@ -113,6 +113,8 @@ export default async function PersonPerformancePage({ params, searchParams }: Pa
     dateFrom: period.fromIso,
     dateTo: period.toIso,
   })}`;
+  // workDate je UTC půlnoc, koš grafu [fromMs, toMs) → filtr seznamu od–do.
+  const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const summaryLabel = period.kind === "week" ? "Týden" : period.kind === "month" ? "Měsíc" : "Období";
 
   return (
@@ -249,6 +251,13 @@ export default async function PersonPerformancePage({ params, searchParams }: Pa
           }}
           emptyHint={<p>V tomto období nejsou vykázané žádné hodiny.</p>}
           planHint={<p>Plán hodin není nastaven.</p>}
+          bucketHref={(bucket) =>
+            `/work-logs${toQuery({
+              userId: row.userId,
+              dateFrom: isoDay(bucket.fromMs),
+              dateTo: isoDay(bucket.toMs - DAY_MS),
+            })}`
+          }
         />
       </Section>
 

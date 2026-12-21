@@ -13,7 +13,7 @@ import {
   requiredNumber,
   requiredString,
 } from "@/lib/form";
-import { resolvePaidStatus } from "@/lib/invoices";
+import { resolvePaidStatus, statusAfterPaymentRemoval } from "@/lib/invoices";
 import {
   andWhere,
   assertCanManageInvoices,
@@ -117,4 +117,75 @@ export async function recordPayment(formData: FormData) {
 
   revalidatePath("/billing/invoices");
   revalidatePath(`/billing/invoices/${invoiceId}`);
+  revalidatePath("/billing");
+}
+
+// Oprava chybně zadané úhrady: řádek se smaže a stav faktury se přepočítá ze
+// zbylých úhrad (žádná → zpět „Vystavená“). Stejné zámky a oprávnění jako
+// recordPayment. Po smazání poslední úhrady jde fakturu zase stornovat.
+export async function deletePayment(formData: FormData) {
+  const prisma = getPrisma();
+  const currentUser = await getCurrentUser();
+  await assertCanAccessModule(currentUser, "module.billing");
+  assertCanManageInvoices(currentUser);
+
+  const invoiceId = requiredString(formData, "invoiceId");
+  const paymentId = requiredString(formData, "paymentId");
+
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "invoices" WHERE id = ${invoiceId} AND "organizationId" = ${currentUser.organizationId} FOR UPDATE`;
+
+    const invoice = await tx.invoice.findFirst({
+      where: andWhere(invoiceVisibilityWhere(currentUser), { id: invoiceId }),
+      include: { payments: true },
+    });
+    const payment = invoice?.payments.find((p) => p.id === paymentId);
+    if (!invoice || !payment) {
+      throw new Error("Úhrada nenalezena.");
+    }
+    if (
+      invoice.status === InvoiceStatus.DRAFT ||
+      invoice.status === InvoiceStatus.CANCELLED
+    ) {
+      throw new Error("U této faktury nelze úhrady měnit.");
+    }
+
+    await tx.payment.delete({ where: { id: payment.id } });
+
+    const paidTotal = round2(
+      invoice.payments
+        .filter((p) => p.id !== payment.id)
+        .reduce((sum, p) => sum + toNum(p.amountCzk), 0),
+    );
+    const nextStatus = statusAfterPaymentRemoval(
+      toNum(invoice.totalCzk),
+      paidTotal,
+    );
+    if (nextStatus !== invoice.status) {
+      await tx.invoice.update({
+        where: { id: invoice.id },
+        data: { status: nextStatus },
+      });
+    }
+
+    await tx.auditLog.create({
+      data: {
+        organizationId: currentUser.organizationId,
+        entityType: "Invoice",
+        entityId: invoice.id,
+        action: "PAYMENT_DELETE",
+        changedById: currentUser.id,
+        oldValue: auditJson({
+          status: invoice.status,
+          amountCzk: toNum(payment.amountCzk),
+          paidAt: payment.paidAt,
+        }),
+        newValue: auditJson({ status: nextStatus, paidTotal }),
+      },
+    });
+  });
+
+  revalidatePath("/billing/invoices");
+  revalidatePath(`/billing/invoices/${invoiceId}`);
+  revalidatePath("/billing");
 }

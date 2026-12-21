@@ -5,11 +5,11 @@ import {
   checkSubjectRegistryNow,
   setSubjectRegistryWatch,
 } from "@/app/actions/registry";
-import { Field, SelectInput } from "@/components/form-field";
 import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import { getCurrentUser } from "@/lib/auth";
@@ -131,16 +131,20 @@ export default async function RegistryPage() {
         {data.canManage && data.available.length > 0 ? (
           <form action={setSubjectRegistryWatch} className="mb-4 flex flex-wrap items-end gap-3">
             <input type="hidden" name="enabled" value="true" />
-            <Field label="Přidat sledovaný subjekt">
-              <SelectInput name="subjectId" required>
-                <option value="">Vyberte subjekt</option>
-                {data.available.map((subject) => (
-                  <option key={subject.id} value={subject.id}>
-                    {subject.name}{subject.ico ? `, IČO ${subject.ico}` : ""}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
+            <SearchableField
+              label="Přidat sledovaný subjekt"
+              name="subjectId"
+              emptyLabel="Vyberte subjekt"
+              required
+              options={data.available.map((subject) => ({
+                value: subject.id,
+                label: subject.ico
+                  ? `${subject.name}, IČO ${subject.ico}`
+                  : subject.name,
+              }))}
+              // Ve flex řádku by pole bez vlastní šířky bylo jen pár znaků široké.
+              className="w-full sm:w-96"
+            />
             <Button type="submit" pendingLabel="Přidávám…">Přidat sledování</Button>
           </form>
         ) : null}

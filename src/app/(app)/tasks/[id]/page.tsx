@@ -47,6 +47,7 @@ import {
   deadlineIso,
   summarizeDeadlineHistory,
 } from "@/lib/tasks/deadline-history";
+import { describeRecurrence } from "@/lib/tasks/recurrence";
 import { buildTaskTimeline } from "@/lib/tasks/timeline";
 
 import { getPrisma } from "@/lib/prisma";
@@ -135,6 +136,11 @@ async function loadTask(id: string) {
         take: 100,
         select: {
           id: true,
+          // organizationId + userId: canEditRecord u odkazu „Upravit“.
+          organizationId: true,
+          userId: true,
+          // Vyfakturovaný výkaz je zamčený fakturou — bez „Upravit“.
+          invoicedAt: true,
           workDate: true,
           hours: true,
           description: true,
@@ -144,7 +150,7 @@ async function loadTask(id: string) {
     },
   });
 
-  // Související úkoly (duplikace) se odkazují jen tehdy, když je divák vidí;
+  // Související úkoly (duplikace, opakování) se odkazují jen tehdy, když je divák vidí;
   // jinak se nezobrazí ani jejich název.
   const relatedIds = task
     ? [
@@ -178,6 +184,14 @@ async function loadTask(id: string) {
     // Status a komentáře: kdo smí upravovat, a navíc dohled.
     canWork: task ? canWorkOnTask(currentUser, task) : false,
     canLogWork,
+    editableWorkLogIds: canLogWork
+      ? (task?.workLogs ?? [])
+          .filter(
+            (log) =>
+              !log.invoicedAt && canEditRecord(currentUser, "WorkLog", log),
+          )
+          .map((log) => log.id)
+      : [],
     visibleRelatedIds: visibleRelated.map((item) => item.id),
   };
 }
@@ -191,6 +205,7 @@ const emptyTaskDetail: TaskDetailData = {
   canEdit: false,
   canWork: false,
   canLogWork: false,
+  editableWorkLogIds: [],
   visibleRelatedIds: [],
 };
 
@@ -222,6 +237,7 @@ export default async function TaskDetailPage({
     canEdit,
     canWork,
     canLogWork,
+    editableWorkLogIds,
     visibleRelatedIds,
   } = result.data;
   const subject = task?.project?.mainSubject ?? task?.case?.project.mainSubject ?? null;
@@ -372,6 +388,14 @@ export default async function TaskDetailPage({
                 </Badge>
               </div>
               <Info label="Priorita" value={taskPriorityLabels[task.priority]} />
+              <Info
+                label="Opakování"
+                value={describeRecurrence(
+                  task.recurrenceUnit,
+                  task.recurrenceInterval,
+                  task.recurrenceEndDate,
+                )}
+              />
               <div>
                 <p className="text-xs font-semibold uppercase text-stone-500">
                   Typ deadline
@@ -447,7 +471,13 @@ export default async function TaskDetailPage({
               <form action={updateTaskStatus} className="grid gap-4 md:grid-cols-[1fr_2fr_auto]">
                 <input type="hidden" name="taskId" value={task.id} />
                 <Field label="Nový status">
-                  <SelectInput name="status" defaultValue={task.status}>
+                  {/* key: po uložení se výběr znovu namontuje s novým statusem
+                      (reset formuláře by jinak vrátil původní volbu). */}
+                  <SelectInput
+                    key={task.status}
+                    name="status"
+                    defaultValue={task.status}
+                  >
                     {options.taskStatuses.map((status) => (
                       <option key={status} value={status}>
                         {taskStatusLabels[status]}
@@ -488,6 +518,7 @@ export default async function TaskDetailPage({
                       <th>Pracovník</th>
                       <th>Hodiny</th>
                       <th>Popis</th>
+                      {editableWorkLogIds.length > 0 ? <th>Akce</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -497,6 +528,19 @@ export default async function TaskDetailPage({
                         <td>{log.user?.name ?? "—"}</td>
                         <td>{formatHours(log.hours)}</td>
                         <td className="max-w-md">{log.description ?? "—"}</td>
+                        {editableWorkLogIds.length > 0 ? (
+                          <td>
+                            {editableWorkLogIds.includes(log.id) ? (
+                              <ButtonLink
+                                href={`/work-logs/${log.id}/edit?returnTo=${encodeURIComponent(`/tasks/${task.id}`)}`}
+                                variant="ghost"
+                                className="h-8 px-3"
+                              >
+                                Upravit
+                              </ButtonLink>
+                            ) : null}
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                   </tbody>

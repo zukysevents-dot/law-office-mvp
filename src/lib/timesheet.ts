@@ -3,9 +3,12 @@
 // the visibility-gated query; these only shape config + totals.
 
 import type { Prisma } from "@/generated/prisma/client";
+import { ApprovalStatus, BillingStatus } from "@/generated/prisma/enums";
+import { parseDateBoundary } from "@/lib/search-params";
 
 // Which work-logs a client timesheet lists.
-//   billable — only billable work (what the client is charged for) — default
+//   billable — what the client sees on the report: billable work plus visible
+//              write-offs (listed with 0 Kč) — default
 //   all      — every logged item in scope (incl. internal / non-billable)
 export type TimesheetScope = "billable" | "all";
 
@@ -13,6 +16,130 @@ export function parseTimesheetScope(
   value: string | null | undefined,
 ): TimesheetScope {
   return value === "all" ? "all" : "billable";
+}
+
+//   any      — everything except rejected work — default
+//   approved — only approved work
+export type TimesheetApproval = "any" | "approved";
+export type TimesheetInvoiced = "any" | "no" | "yes";
+
+// Most rows one report prints / exports; the page warns when it is reached.
+export const TIMESHEET_ROW_LIMIT = 1000;
+
+export type TimesheetFilters = {
+  subjectId: string;
+  projectId: string;
+  caseId: string;
+  userId: string;
+  legalArea: string;
+  dateFrom: string;
+  dateTo: string;
+  scope: TimesheetScope;
+  approval: TimesheetApproval;
+  invoiced: TimesheetInvoiced;
+  /** Rows left out by hand ("Vynechat"). */
+  exclude: string[];
+};
+
+// shortcut: vynechané řádky žijí v URL (čárkami oddělená id), strop 100 kvůli
+// délce adresy; víc nebo trvalé vynechání = uložený výkaz (model ClientReport).
+const MAX_EXCLUDED = 100;
+
+export function parseExcludedIds(value: string | null | undefined): string[] {
+  const ids = (value ?? "")
+    .split(",")
+    .filter((id) => /^[A-Za-z0-9_-]{1,40}$/.test(id));
+  return [...new Set(ids)].slice(0, MAX_EXCLUDED);
+}
+
+export function readTimesheetFilters(
+  get: (key: string) => string,
+): TimesheetFilters {
+  const invoiced = get("invoiced");
+  return {
+    subjectId: get("subjectId"),
+    projectId: get("projectId"),
+    caseId: get("caseId"),
+    userId: get("userId"),
+    legalArea: get("legalArea"),
+    dateFrom: get("dateFrom"),
+    dateTo: get("dateTo"),
+    scope: parseTimesheetScope(get("scope")),
+    approval: get("approval") === "approved" ? "approved" : "any",
+    invoiced: invoiced === "no" || invoiced === "yes" ? invoiced : "any",
+    exclude: parseExcludedIds(get("exclude")),
+  };
+}
+
+// Filter part of the report query; the caller ANDs it with
+// workLogVisibilityWhere(user). Shared by the page and the Excel export so both
+// always list the same rows.
+export function timesheetWhere(
+  filters: TimesheetFilters,
+): Prisma.WorkLogWhereInput {
+  // Malformed dates yield undefined (filter skipped), never a Prisma error.
+  const gte = parseDateBoundary(filters.dateFrom, false);
+  const lte = parseDateBoundary(filters.dateTo, true);
+  return {
+    archivedAt: null,
+    ...(filters.subjectId ? { subjectId: filters.subjectId } : {}),
+    ...(filters.projectId ? { projectId: filters.projectId } : {}),
+    ...(filters.caseId ? { caseId: filters.caseId } : {}),
+    ...(filters.userId ? { userId: filters.userId } : {}),
+    ...(filters.legalArea ? { legalArea: filters.legalArea } : {}),
+    ...(filters.scope === "billable"
+      ? {
+          billingStatus: {
+            in: [BillingStatus.BILLABLE, BillingStatus.VISIBLE_WRITE_OFF],
+          },
+        }
+      : {}),
+    // Zamítnutý výkaz si drží billingStatus BILLABLE, proto ho vyřazuje až
+    // stav schválení.
+    approvalStatus:
+      filters.approval === "approved"
+        ? ApprovalStatus.APPROVED
+        : { not: ApprovalStatus.REJECTED },
+    ...(filters.invoiced === "yes" ? { invoicedAt: { not: null } } : {}),
+    ...(filters.invoiced === "no" ? { invoicedAt: null } : {}),
+    ...(gte || lte
+      ? {
+          workDate: {
+            ...(gte ? { gte } : {}),
+            ...(lte ? { lte } : {}),
+          },
+        }
+      : {}),
+    ...(filters.exclude.length > 0 ? { id: { notIn: filters.exclude } } : {}),
+  };
+}
+
+// The issuer all listed rows are billed by ("Fakturuje" on the work log), or
+// null when they differ or none is set — the default of the "Vystavuje" select.
+export function commonIssuerId(
+  rows: Array<{ billingIssuerId: string | null }>,
+): string | null {
+  const first = rows[0]?.billingIssuerId ?? null;
+  return first && rows.every((row) => row.billingIssuerId === first)
+    ? first
+    : null;
+}
+
+// Klientský výkaz zásadně neuvádí konkrétní jméno pracovníka, jen pozici.
+export function timesheetPositionLabel(role: string | null | undefined): string {
+  switch (role) {
+    case "ADMIN":
+    case "PARTNER":
+      return "Partner";
+    case "LAWYER":
+      return "Advokát";
+    case "TRAINEE":
+      return "Koncipient";
+    case "INTERN":
+      return "Student";
+    default:
+      return "—";
+  }
 }
 
 // "1"/"true"/"on" → true. Used for the show-amounts toggle (server still gates

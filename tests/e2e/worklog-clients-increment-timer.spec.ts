@@ -1,11 +1,13 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { Client } from "pg";
 
 import { E2E_DATABASE_URL } from "./support/e2e-env";
 import {
+  chooseOption,
   e2eName,
   expectNoErrorPage,
   expectNoHorizontalScroll,
+  expectOptionCount,
   submitAndAwaitAction,
 } from "./support/helpers";
 
@@ -24,15 +26,6 @@ async function withDb<T>(fn: (client: Client) => Promise<T>): Promise<T> {
   } finally {
     await client.end();
   }
-}
-
-async function selectByText(select: Locator, text: string) {
-  const value = await select
-    .locator("option", { hasText: text })
-    .first()
-    .getAttribute("value");
-  expect(value, `option „${text}“`).toBeTruthy();
-  await select.selectOption(value!);
 }
 
 /** Nový subjekt v kanceláři seedového případu, připojený k případu s rolí Klient. */
@@ -88,11 +81,11 @@ test.describe("výkazy: více klientů, krok 0,1 h, pauza stopek", () => {
     await addCaseClient(clientName);
 
     const dialog = await openNewWorkLog(page);
-    await selectByText(dialog.getByLabel("Případ"), CASE_NAME);
+    await chooseOption(dialog.getByLabel("Případ"), CASE_NAME);
     const subject = dialog.getByLabel("Subjekt");
     // Výběr případu doplní hlavního klienta; další klient je v nabídce také.
     await expect(subject).not.toHaveValue("");
-    await selectByText(subject, clientName);
+    await chooseOption(subject, clientName);
     // Případ i projekt zůstanou vybrané.
     await expect(dialog.getByLabel("Případ")).not.toHaveValue("");
     await dialog.getByLabel("Datum práce").fill(DATE);
@@ -118,10 +111,12 @@ test.describe("výkazy: více klientů, krok 0,1 h, pauza stopek", () => {
     await expect(card).toHaveCount(1);
     await expect(card).toContainText(clientName);
     await expect(card).toContainText("Čeká na schválení");
-    await selectByText(page.getByRole("combobox", { name: "Klient" }), clientName);
-    await expect(
-      page.getByRole("combobox", { name: "Případ" }).locator("option", { hasText: CASE_NAME }),
-    ).toHaveCount(1);
+    await chooseOption(page.getByRole("combobox", { name: "Klient" }), clientName);
+    await expectOptionCount(
+      page.getByRole("combobox", { name: "Případ" }),
+      CASE_NAME,
+      1,
+    );
     await submitAndAwaitAction(page, card.getByRole("button", { name: "Schválit" }));
     await expect(card).toHaveCount(0);
 
@@ -132,7 +127,7 @@ test.describe("výkazy: více klientů, krok 0,1 h, pauza stopek", () => {
       { waitUntil: "networkidle" },
     );
     await expectNoErrorPage(page);
-    await selectByText(page.getByRole("combobox", { name: "Případ" }), CASE_NAME);
+    await chooseOption(page.getByRole("combobox", { name: "Případ" }), CASE_NAME);
     await page.getByRole("button", { name: "Načíst výkazy" }).click();
     await expect(page).toHaveURL(/caseId=/);
     await page.waitForLoadState("networkidle");

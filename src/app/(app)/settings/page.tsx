@@ -27,10 +27,15 @@ import {
 } from "@/lib/mail/mailer";
 import { userRoleLabels } from "@/lib/labels";
 import { getNotificationPreference } from "@/lib/notifications/notification-service";
-import { canManagePermissions, canManageUsers } from "@/lib/permissions";
+import { isModuleEnabled } from "@/lib/entitlements";
+import {
+  canManageOrganization,
+  canManagePermissions,
+  canManageUsers,
+} from "@/lib/permissions";
 import { loadPrivilegeTargets } from "@/lib/permission-store.server";
 import { getPrisma } from "@/lib/prisma";
-import type { UserRole } from "@/generated/prisma/enums";
+import { ModuleKey, type UserRole } from "@/generated/prisma/enums";
 import { calendarViewOptions, normalizeCalendarView } from "@/lib/calendar-view";
 import { getOutlookFeedSummary } from "@/lib/calendar/outlook-feed.server";
 import type { OutlookFeedSummary } from "@/lib/calendar/outlook-summary";
@@ -73,6 +78,8 @@ type SettingsData = {
   auditLogCount: number;
   allowed: boolean;
   canManagePermissions: boolean;
+  /** Smí otevřít /settings/billing (modul Fakturace + správa kanceláře). */
+  canManageBillingProfile: boolean;
   // Role, které smí aktuální uživatel přidělit novému uživateli, a uživatelé,
   // kterým smí resetovat heslo (bez eskalace práv — viz privilegedTargetDenial).
   assignableRoles: UserRole[];
@@ -168,6 +175,7 @@ export default async function SettingsPage() {
       auditLogCount: 0,
       allowed: false,
       canManagePermissions: false,
+      canManageBillingProfile: false,
       assignableRoles: [],
       resettableUserIds: [],
       outlook: null,
@@ -249,6 +257,9 @@ export default async function SettingsPage() {
         auditLogCount,
         allowed,
         canManagePermissions: canManagePermissions(currentUser),
+        canManageBillingProfile:
+          canManageOrganization(currentUser) &&
+          (await isModuleEnabled(currentUser.organizationId, ModuleKey.BILLING)),
         assignableRoles: privilegeTargets.assignableRoles,
         resettableUserIds: privilegeTargets.manageableUserIds,
         outlook: (await canAccessModule(currentUser, "module.calendar"))
@@ -451,6 +462,19 @@ export default async function SettingsPage() {
             </p>
             <ButtonLink href="/settings/permissions" variant="secondary">
               Otevřít oprávnění
+            </ButtonLink>
+          </div>
+        </Section>
+      ) : null}
+      {result.data.canManageBillingProfile ? (
+        <Section title="Fakturační údaje">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm leading-6 text-stone-600">
+              Fakturační údaje kanceláře a další fakturující subjekty (advokáti
+              fakturující samostatně, společnost bez uživatelského účtu).
+            </p>
+            <ButtonLink href="/settings/billing" variant="secondary">
+              Otevřít fakturační údaje
             </ButtonLink>
           </div>
         </Section>

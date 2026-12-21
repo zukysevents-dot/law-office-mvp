@@ -5,6 +5,7 @@ import { E2E_DATABASE_URL, E2E_USERS } from "./support/e2e-env";
 import {
   e2eName,
   expectNoErrorPage,
+  openCombobox,
   pageAs,
   submitAndAwaitAction,
 } from "./support/helpers";
@@ -374,17 +375,16 @@ test("výběr úkolu ve výkazu nabízí nahoře „Moje úkoly“", async ({ br
     await trainee.getByRole("link", { name: "Nový výkaz" }).click();
     const dialog = trainee.getByRole("dialog", { name: "Nový výkaz práce" });
     await expect(dialog).toBeVisible();
+    // Vyhledávací výběr: skupiny i volby jsou v DOM jen při otevřeném seznamu.
     const taskSelect = dialog.getByRole("combobox", { name: "Úkol", exact: true });
-    await expect(
-      taskSelect.locator('optgroup[label="Moje úkoly"] option', { hasText: taskMany }),
-    ).toHaveCount(1);
-    await expect(taskSelect.locator('optgroup[label="Ostatní úkoly"]')).toHaveCount(1);
+    const mine = dialog.getByRole("group", { name: "Moje úkoly" });
+    await openCombobox(taskSelect);
+    await expect(dialog.getByRole("group", { name: "Ostatní úkoly" })).toHaveCount(1);
+    await openCombobox(taskSelect, taskMany);
+    await expect(mine.getByRole("option", { name: taskMany })).toHaveCount(1);
     // Úkol, ze kterého byl koncipient odebrán, už mezi jeho úkoly není.
-    await expect(
-      taskSelect.locator('optgroup[label="Moje úkoly"] option', {
-        hasText: taskSupervised,
-      }),
-    ).toHaveCount(0);
+    await openCombobox(taskSelect, taskSupervised);
+    await expect(mine.getByRole("option", { name: taskSupervised })).toHaveCount(0);
   } finally {
     await trainee.context().close();
   }

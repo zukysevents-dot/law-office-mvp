@@ -4,6 +4,7 @@ import { Client } from "pg";
 import { E2E_DATABASE_URL } from "./support/e2e-env";
 import {
   appAlert,
+  chooseOption,
   e2eName,
   expectNoErrorPage,
   submitAndAwaitAction,
@@ -26,9 +27,10 @@ async function createProject(page: Page, name: string) {
   await page.goto("/projects");
   const form = page.locator("#new-project");
   await form.getByLabel("Název projektu").fill(name);
-  await form
-    .getByRole("combobox", { name: "Klient", exact: true })
-    .selectOption({ label: CLIENT_OPTION });
+  await chooseOption(
+    form.getByRole("combobox", { name: "Klient", exact: true }),
+    CLIENT_OPTION,
+  );
   await form.getByRole("button", { name: "Vytvořit projekt" }).click();
   await expect(page).toHaveURL(/\/projects\/[a-z0-9]+$/);
   await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();

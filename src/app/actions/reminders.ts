@@ -6,6 +6,7 @@ import { InvoiceStatus, ReminderLevel } from "@/generated/prisma/enums";
 import { auditJson } from "@/lib/audit";
 import { getCurrentUser } from "@/lib/auth";
 import { enumValue, optionalString, requiredString } from "@/lib/form";
+import { EXTERNAL_INVOICE_MESSAGE } from "@/lib/invoices";
 import {
   andWhere,
   assertCanManageInvoices,
@@ -45,6 +46,9 @@ export async function sendReminder(formData: FormData) {
       invoice.status === InvoiceStatus.PAID
     ) {
       throw new Error("Upomínku lze zaslat jen u nezaplacené vystavené faktury.");
+    }
+    if (invoice.external) {
+      throw new Error(EXTERNAL_INVOICE_MESSAGE);
     }
 
     await tx.reminder.create({
@@ -112,4 +116,5 @@ export async function markInvoiceSent(formData: FormData) {
 
   revalidatePath("/billing/invoices");
   revalidatePath(`/billing/invoices/${invoiceId}`);
+  revalidatePath("/billing");
 }

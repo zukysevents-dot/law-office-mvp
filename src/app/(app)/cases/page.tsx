@@ -357,21 +357,28 @@ export default async function CasesPage({ searchParams }: CasesPageProps) {
       </Section>
       <Section title="Nový případ" id="new-case" className="scroll-mt-6">
         <form action={createCase} className="grid gap-4">
-          <div className="grid gap-4 md:grid-cols-2">
-            <Field label="Projekt">
-              <SelectInput name="projectId" defaultValue={projectId} required>
-                <option value="">Vyberte projekt</option>
-                {result.data.projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
-            <Field label="Název případu">
-              <TextInput name="name" required />
-            </Field>
-          </div>
+          {/* createCase čte jen projectId; subjekt výběr projektu pouze zužuje. */}
+          <CascadingMatterSelect
+            key={`${subjectId}:${projectId}`}
+            subjects={result.data.subjects}
+            projects={result.data.projects}
+            cases={[]}
+            includeCase={false}
+            requireProject
+            subjectLabel="Subjekt"
+            subjectPlaceholder="Vyberte subjekt"
+            // Subjekt z URL, který v nabídce není (archivovaný, cizí), by
+            // nabídku projektů vyprázdnil, aniž by byl ve výběru vidět.
+            defaultSubjectId={
+              result.data.subjects.some((subject) => subject.id === subjectId)
+                ? subjectId
+                : ""
+            }
+            defaultProjectId={projectId}
+          />
+          <Field label="Název případu">
+            <TextInput name="name" required />
+          </Field>
           <div className="grid gap-4 md:grid-cols-3">
             <Field label="Spisová značka">
               <TextInput name="fileNumber" />

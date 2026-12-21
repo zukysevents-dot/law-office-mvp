@@ -28,56 +28,50 @@ import {
 import { getPrisma } from "@/lib/prisma";
 import { assertCanAccessModule } from "@/lib/module-access.server";
 
-export async function createProject(formData: FormData) {
-  const prisma = getPrisma();
-  const currentUser = await getCurrentUser();
-  await assertCanAccessModule(currentUser, "module.projects");
-  const status = enumValue(
-    ProjectStatus,
-    formData.get("status"),
-    ProjectStatus.ACTIVE,
-  );
-  const mainSubjectId = requiredString(formData, "mainSubjectId");
-  const responsibleUserId = optionalString(formData, "responsibleUserId");
-  await assertUserInOrg(responsibleUserId, currentUser.organizationId);
-  // Volitelný „Tým řešitelů“: ověřený (aktivní tým kanceláře) ještě před
-  // založením, aby chybný výběr nenechal projekt bez zamýšleného týmu.
-  const legalTeamId = optionalString(formData, "legalTeamId");
-  const team = legalTeamId
-    ? await resolveAssignee(prisma, currentUser, { kind: "team", id: legalTeamId })
-    : null;
+type CurrentUser = Awaited<ReturnType<typeof getCurrentUser>>;
 
-  const { project, clientName } = await prisma.$transaction(async (tx) => {
+const SUBJECT_NOT_FOUND = "Subjekt nenalezen nebo k němu nemáte oprávnění.";
+
+export type QuickCreateProjectResult =
+  | { ok: true; project: { id: string; name: string; mainSubjectId: string } }
+  | { ok: false; error: string };
+
+// Společné jádro createProject a quickCreateProject: ověření viditelnosti
+// hlavního subjektu, projekt, vazba Klient a audit v jedné transakci. Vrací
+// null, když subjekt není vidět.
+async function createProjectRecord(
+  currentUser: CurrentUser,
+  data: {
+    name: string;
+    mainSubjectId: string;
+    responsibleUserId: string | null;
+    status: ProjectStatus;
+    hourlyRate?: number | null;
+    sharepointUrl?: string | null;
+    note?: string | null;
+  },
+) {
+  return getPrisma().$transaction(async (tx) => {
     // The main subject must be one the user can see — otherwise a crafted POST
     // could attach (and thereby expose) a subject from another matter/tenant.
     const subject = await tx.subject.findFirst({
-      where: andWhere({ id: mainSubjectId }, subjectVisibilityWhere(currentUser)),
+      where: andWhere(
+        { id: data.mainSubjectId },
+        subjectVisibilityWhere(currentUser),
+      ),
       select: { id: true, name: true },
     });
     if (!subject) {
-      throw new Error("Subjekt nenalezen nebo k němu nemáte oprávnění.");
+      return null;
     }
 
     const created = await tx.project.create({
-      data: {
-        organizationId: currentUser.organizationId,
-        name: requiredString(formData, "name"),
-        mainSubjectId,
-        responsibleUserId,
-        status,
-        // Rate only from users who may see rates; otherwise create leaves it
-        // empty and update keeps the stored value.
-        ...(canViewRates(currentUser)
-          ? { hourlyRate: optionalNumber(formData, "hourlyRate") }
-          : {}),
-        sharepointUrl: optionalString(formData, "sharepointUrl"),
-        note: optionalString(formData, "note"),
-      },
+      data: { organizationId: currentUser.organizationId, ...data },
     });
 
     await tx.subjectRelation.create({
       data: {
-        subjectId: mainSubjectId,
+        subjectId: data.mainSubjectId,
         relationType: "PROJECT",
         role: SubjectRole.CLIENT,
         projectId: created.id,
@@ -103,6 +97,44 @@ export async function createProject(formData: FormData) {
 
     return { project: created, clientName: subject.name };
   });
+}
+
+export async function createProject(formData: FormData) {
+  const prisma = getPrisma();
+  const currentUser = await getCurrentUser();
+  await assertCanAccessModule(currentUser, "module.projects");
+  const status = enumValue(
+    ProjectStatus,
+    formData.get("status"),
+    ProjectStatus.ACTIVE,
+  );
+  const mainSubjectId = requiredString(formData, "mainSubjectId");
+  const responsibleUserId = optionalString(formData, "responsibleUserId");
+  await assertUserInOrg(responsibleUserId, currentUser.organizationId);
+  // Volitelný „Tým řešitelů“: ověřený (aktivní tým kanceláře) ještě před
+  // založením, aby chybný výběr nenechal projekt bez zamýšleného týmu.
+  const legalTeamId = optionalString(formData, "legalTeamId");
+  const team = legalTeamId
+    ? await resolveAssignee(prisma, currentUser, { kind: "team", id: legalTeamId })
+    : null;
+
+  const result = await createProjectRecord(currentUser, {
+    name: requiredString(formData, "name"),
+    mainSubjectId,
+    responsibleUserId,
+    status,
+    // Rate only from users who may see rates; otherwise create leaves it
+    // empty and update keeps the stored value.
+    ...(canViewRates(currentUser)
+      ? { hourlyRate: optionalNumber(formData, "hourlyRate") }
+      : {}),
+    sharepointUrl: optionalString(formData, "sharepointUrl"),
+    note: optionalString(formData, "note"),
+  });
+  if (!result) {
+    throw new Error(SUBJECT_NOT_FOUND);
+  }
+  const { project, clientName } = result;
 
   if (team) {
     await assignToMatters(
@@ -125,6 +157,41 @@ export async function createProject(formData: FormData) {
 
   revalidatePath("/projects");
   redirect(`/projects/${project.id}`);
+}
+
+// Rychlé založení projektu z formuláře výkazu práce (CascadingMatterSelect):
+// jen název a klient, zakladatel je odpovědná osoba (jinak by projekt s
+// rozsahem „přiřazené“ neviděl). Vrací výsledek místo přesměrování, aby
+// rozepsaný výkaz zůstal otevřený. revalidatePath přerenderuje i právě
+// otevřenou stránku — nabídky formuláře se tím doplní o nový projekt.
+export async function quickCreateProject(
+  name: string,
+  mainSubjectId: string,
+): Promise<QuickCreateProjectResult> {
+  const currentUser = await getCurrentUser();
+  await assertCanAccessModule(currentUser, "module.projects");
+  // Argumenty posílá klient — typ není zaručený.
+  const trimmedName = typeof name === "string" ? name.trim() : "";
+  if (!trimmedName) {
+    return { ok: false, error: "Zadejte název projektu." };
+  }
+  if (typeof mainSubjectId !== "string" || !mainSubjectId) {
+    return { ok: false, error: "Nejdřív vyberte subjekt." };
+  }
+
+  const result = await createProjectRecord(currentUser, {
+    name: trimmedName,
+    mainSubjectId,
+    responsibleUserId: currentUser.id,
+    status: ProjectStatus.ACTIVE,
+  });
+  if (!result) {
+    return { ok: false, error: SUBJECT_NOT_FOUND };
+  }
+
+  revalidatePath("/projects");
+  const { id, name: projectName } = result.project;
+  return { ok: true, project: { id, name: projectName, mainSubjectId } };
 }
 
 export async function updateProject(formData: FormData) {

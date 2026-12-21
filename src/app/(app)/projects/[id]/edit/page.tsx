@@ -5,6 +5,7 @@ import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field
 import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import { projectAssignmentInclude } from "@/lib/assignments";
@@ -125,20 +126,18 @@ export default async function ProjectEditPage({ params }: ProjectEditProps) {
               </Field>
             </div>
             <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Klient">
-                <SelectInput
-                  name="mainSubjectId"
-                  defaultValue={project.mainSubjectId}
-                  required
-                >
-                  {subjects.map((subject) => (
-                    <option key={subject.id} value={subject.id}>
-                      {subject.name}
-                      {subject.ico ? `, IČO ${subject.ico}` : ""}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
+              <SearchableField
+                label="Klient"
+                name="mainSubjectId"
+                defaultValue={project.mainSubjectId}
+                required
+                options={subjects.map((subject) => ({
+                  value: subject.id,
+                  label: subject.ico
+                    ? `${subject.name}, IČO ${subject.ico}`
+                    : subject.name,
+                }))}
+              />
               <Field label="Odpovědný uživatel">
                 <SelectInput
                   name="responsibleUserId"

@@ -111,6 +111,7 @@ export default async function OrganizationSettingsPage() {
                     data.organization.billingTimeIncrementMinutes,
                   )}
                 >
+                  <option value="3">0,05 hodiny (3 minuty)</option>
                   <option value="6">0,1 hodiny (6 minut)</option>
                   <option value="15">0,25 hodiny (15 minut)</option>
                 </SelectInput>

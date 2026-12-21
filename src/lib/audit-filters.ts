@@ -74,6 +74,11 @@ export const AUDIT_ACTIONS = [
   "CONNECT",
   "DISCONNECT",
   "UPDATE_CALENDAR_VIEW",
+  "BILLING_RETURN",
+  "BILLING_DEFER",
+  "BILLING_SET_ISSUER",
+  "ISSUE_EXTERNAL",
+  "PAYMENT_DELETE",
 ] as const;
 
 export const auditEntityTypeLabels: Record<string, string> = {
@@ -149,6 +154,11 @@ export const auditActionLabels: Record<string, string> = {
   CONNECT: "Propojení",
   DISCONNECT: "Odpojení",
   UPDATE_CALENDAR_VIEW: "Změna zobrazení kalendáře",
+  BILLING_RETURN: "Vrácení ke schválení",
+  BILLING_DEFER: "Odložení fakturace",
+  BILLING_SET_ISSUER: "Změna fakturujícího",
+  ISSUE_EXTERNAL: "Označení jako vyfakturované",
+  PAYMENT_DELETE: "Smazání úhrady",
 };
 
 export function auditActionLabel(value: string) {

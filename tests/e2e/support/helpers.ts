@@ -117,6 +117,59 @@ export async function unlabeledFormControls(page: Page): Promise<string[]> {
   });
 }
 
+/**
+ * Otevře seznam vyhledávacího výběru (SearchableSelect — pole s rolí combobox,
+ * které nahradilo <select> u subjektů, projektů, případů a úkolů) a vrátí jeho
+ * volby. Ty jsou v DOM jen při otevřeném seznamu. Se `search` se text napíše do
+ * hledání a seznam obsahuje jen shody; bez něj se seznam otevře kliknutím a
+ * první volbou je prázdná hodnota (nejvýš 100 dalších). Seznam zavře výběr
+ * volby, Escape nebo odchod z pole.
+ */
+export async function openCombobox(combobox: Locator, search?: string) {
+  // Před hydratací se klik i psaní ztratí — opakovat, dokud se seznam neotevře.
+  await expect(async () => {
+    if (search === undefined) {
+      await combobox.click();
+    } else {
+      // Nejdřív vyprázdnit: text napsaný před hydratací už v poli je a stejná
+      // hodnota by změnu (a tím hledání) nevyvolala.
+      await combobox.fill("");
+      await combobox.fill(search);
+    }
+    await expect(combobox).toHaveAttribute("aria-expanded", "true", {
+      timeout: 1_000,
+    });
+  }).toPass({ timeout: 15_000 });
+  return combobox.locator("xpath=..").getByRole("option");
+}
+
+/**
+ * Vybere ve vyhledávacím výběru první volbu obsahující `text` (obdoba
+ * `selectOption` u <select>). Pole se hledá podle popisku, např.
+ * `form.getByRole("combobox", { name: "Případ", exact: true })`; po výběru
+ * má jako hodnotu text zvolené volby, ne její id.
+ */
+export async function chooseOption(combobox: Locator, text: string) {
+  const options = await openCombobox(combobox, text);
+  await options.filter({ hasText: text }).first().click();
+  await expect(combobox).toHaveAttribute("aria-expanded", "false");
+}
+
+/**
+ * Ověří, kolik voleb obsahujících `text` vyhledávací výběr právě nabízí
+ * (zúžení kaskády subjekt → projekt → případ), a seznam zase zavře.
+ */
+export async function expectOptionCount(
+  combobox: Locator,
+  text: string,
+  count: number,
+) {
+  const options = await openCombobox(combobox, text);
+  await expect(options.filter({ hasText: text })).toHaveCount(count);
+  // Esc při otevřeném seznamu zavře jen seznam, ne okolní dialog.
+  await combobox.press("Escape");
+}
+
 /** Collects console errors and page exceptions for the lifetime of the page. */
 export function collectConsoleErrors(page: Page): string[] {
   const errors: string[] = [];

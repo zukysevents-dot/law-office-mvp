@@ -11,6 +11,12 @@ import {
 } from "@/generated/prisma/enums";
 import { auditJson } from "@/lib/audit";
 import { getCurrentUser } from "@/lib/auth";
+import {
+  BillingActionError,
+  billingReturnPath,
+  type BillingActionCode,
+} from "@/lib/billing";
+import { ApprovalSelectionError, parseBulkWorkLogIds } from "@/lib/billing-approvals";
 import { computeInvoiceTotals, computeLine, round2 } from "@/lib/billing-calc";
 import { buildIsdocXml } from "@/lib/export/isdoc";
 import {
@@ -26,6 +32,7 @@ import {
 import {
   areLockedWorkLogsInvoiceable,
   DEFAULT_VAT_RATE,
+  EXTERNAL_INVOICE_MESSAGE,
   formatInvoiceNumber,
   INVOICE_MATTER_MISMATCH_MESSAGE,
   invoiceLineWorkLogIds,
@@ -50,6 +57,225 @@ function toNum(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+type InvoiceActionUser = Awaited<ReturnType<typeof getCurrentUser>>;
+
+type InvoiceFromWorkLogsInput = {
+  subjectId: string;
+  // Volitelný spis (projekt / případ) zvoleného klienta. Faktura ho nese a do
+  // faktury smí jen výkazy z tohoto spisu.
+  requestedProjectId: string | null;
+  requestedCaseId: string | null;
+  // Volitelný fakturující subjekt (jinak hlavní profil kanceláře).
+  issuerId: string | null;
+  /** Deduplicated, non-empty. */
+  workLogIds: string[];
+  /** Externí faktura vzniká rovnou vystavená — viz markWorkLogsInvoiced. */
+  extra?: Pick<
+    Prisma.InvoiceUncheckedCreateInput,
+    "status" | "external" | "externalNumber" | "issueDate" | "issuedById"
+  >;
+};
+
+// Shared by createInvoiceFromWorkLogs (DRAFT) and markWorkLogsInvoiced
+// (external, born ISSUED): validates the client, the matter, the issuer and
+// that every selected work-log is an invoiceable log of THIS client the user
+// may see, then creates the invoice with one line per work-log. Expected
+// refusals are BillingActionError (a Czech message + a code the /billing page
+// can print); the callers write their own audit entry.
+async function createInvoiceFromWorkLogsTx(
+  tx: Prisma.TransactionClient,
+  currentUser: InvoiceActionUser,
+  {
+    subjectId,
+    requestedProjectId,
+    requestedCaseId,
+    issuerId,
+    workLogIds,
+    extra,
+  }: InvoiceFromWorkLogsInput,
+) {
+  const organizationId = currentUser.organizationId;
+
+  const subject = await tx.subject.findFirst({
+    where: { id: subjectId, organizationId },
+  });
+  if (!subject) {
+    throw new Error("Klient nenalezen.");
+  }
+
+  // The project/case must belong to this client (org-scoped lookup + the
+  // shared hierarchy resolver: a case back-fills its project). A forged POST
+  // mixing another client's matter fails here.
+  let projectId: string | null = null;
+  let caseId: string | null = null;
+  if (requestedProjectId || requestedCaseId) {
+    const [project, legalCase] = await Promise.all([
+      requestedProjectId
+        ? tx.project.findFirst({
+            where: { id: requestedProjectId, organizationId },
+            select: { id: true, mainSubjectId: true },
+          })
+        : null,
+      requestedCaseId
+        ? tx.case.findFirst({
+            where: { id: requestedCaseId, organizationId },
+            select: {
+              id: true,
+              projectId: true,
+              project: { select: { mainSubjectId: true } },
+            },
+          })
+        : null,
+    ]);
+    if (
+      (requestedProjectId && !project) ||
+      (requestedCaseId && !legalCase)
+    ) {
+      throw new Error(INVOICE_MATTER_MISMATCH_MESSAGE);
+    }
+    let resolved;
+    try {
+      resolved = resolveMatterSelection(
+        {
+          subjectId,
+          projectId: requestedProjectId,
+          caseId: requestedCaseId,
+        },
+        {
+          project,
+          legalCase: legalCase
+            ? {
+                id: legalCase.id,
+                projectId: legalCase.projectId,
+                mainSubjectId: legalCase.project.mainSubjectId,
+              }
+            : null,
+          // Více klientů na spisu: fakturovat lze i dalšímu klientovi
+          // projektu / případu. Skutečnou bránou je vazba výkazů níže —
+          // každý vybraný výkaz musí nést tohoto klienta i tento spis, a ty
+          // vznikly jen přes ověřený výběr (resolveVisibleMatterSelection).
+          additionalClientSubjectIds: [subjectId],
+        },
+      );
+    } catch {
+      throw new Error(INVOICE_MATTER_MISMATCH_MESSAGE);
+    }
+    if (resolved.subjectId !== subjectId) {
+      throw new Error(INVOICE_MATTER_MISMATCH_MESSAGE);
+    }
+    projectId = resolved.projectId;
+    caseId = resolved.caseId;
+  }
+
+  // Only work-logs the user may see (visibility), belonging to THIS client,
+  // approved, billable, and not yet invoiced. workLogVisibilityWhere carries
+  // the org clause; binding subjectId is the authoritative gate against a
+  // direct POST that mixes another client's work-logs onto this invoice.
+  const workLogs = await tx.workLog.findMany({
+    where: andWhere(workLogVisibilityWhere(currentUser), {
+      id: { in: workLogIds },
+      subjectId,
+      ...(projectId ? { projectId } : {}),
+      ...(caseId ? { caseId } : {}),
+      archivedAt: null,
+      billingStatus: "BILLABLE",
+      approvalStatus: "APPROVED",
+      invoicedAt: null,
+    }),
+    orderBy: { workDate: "asc" },
+  });
+  // Every selected id must resolve to an invoiceable work-log of this client.
+  // A mismatch means some id belongs to another client / isn't billable — fail
+  // loudly rather than silently issuing a partial or cross-client invoice.
+  if (workLogs.length !== workLogIds.length) {
+    throw new BillingActionError("client");
+  }
+
+  const profile = await tx.organizationBillingProfile.findUnique({
+    where: { organizationId },
+  });
+  // DPH režim se řídí zvoleným fakturujícím subjektem (nebo profilem kanceláře).
+  let issuerVatPayer = profile?.vatPayer ?? false;
+  if (issuerId) {
+    const issuer = await tx.billingIssuer.findFirst({
+      where: { id: issuerId, organizationId, archivedAt: null },
+      select: { vatPayer: true },
+    });
+    if (!issuer) {
+      throw new BillingActionError("issuer");
+    }
+    issuerVatPayer = issuer.vatPayer;
+  }
+  const vatMode = vatModeForProfile(issuerVatPayer);
+
+  const lineInputs = workLogs.map((wl) => {
+    const hours = toNum(wl.hours);
+    const amount = toNum(wl.amountCzk);
+    const rate =
+      wl.hourlyRate != null
+        ? toNum(wl.hourlyRate)
+        : hours > 0 && wl.amountCzk != null
+          ? round2(amount / hours)
+          : 0;
+    // A work-log with a value but no rate and no hours can't be priced
+    // automatically — fail loudly instead of silently invoicing zero.
+    if (rate === 0 && amount > 0) {
+      throw new BillingActionError("unpriced");
+    }
+    return {
+      quantity: hours,
+      unitPriceCzk: rate,
+      vatRate: DEFAULT_VAT_RATE,
+      workLogId: wl.id,
+      description: wl.description?.trim() || "Právní služby",
+    };
+  });
+
+  const totals = computeInvoiceTotals(lineInputs, vatMode);
+
+  const invoice = await tx.invoice.create({
+    data: {
+      organizationId,
+      subjectId,
+      status: InvoiceStatus.DRAFT,
+      vatMode,
+      subtotalCzk: totals.subtotal,
+      vatCzk: totals.vat,
+      totalCzk: totals.total,
+      createdById: currentUser.id,
+      issuerId: issuerId || null,
+      projectId,
+      caseId,
+      ...extra,
+      lines: {
+        create: lineInputs.map((li, index) => {
+          const r = computeLine(li, vatMode);
+          return {
+            description: li.description,
+            quantity: li.quantity,
+            unit: "h",
+            unitPriceCzk: li.unitPriceCzk,
+            vatRate: vatMode === VatMode.NON_PAYER ? 0 : li.vatRate,
+            lineBaseCzk: r.base,
+            lineVatCzk: r.vat,
+            amountCzk: r.total,
+            workLogId: li.workLogId,
+            position: index,
+          };
+        }),
+      },
+    },
+  });
+
+  return {
+    invoice,
+    projectId,
+    caseId,
+    lineCount: lineInputs.length,
+    totalCzk: totals.total,
+  };
+}
+
 // B-4: build a DRAFT invoice from selected APPROVED, not-yet-invoiced work-logs.
 // Lines carry workLogId for traceability; the work-logs are NOT marked invoiced
 // here — that happens at issue (so an abandoned draft frees nothing).
@@ -59,13 +285,9 @@ export async function createInvoiceFromWorkLogs(formData: FormData) {
   await assertCanAccessModule(currentUser, "module.billing");
   assertCanManageInvoices(currentUser);
 
-  const organizationId = currentUser.organizationId;
   const subjectId = requiredString(formData, "subjectId");
-  // Volitelný spis (projekt / případ) zvoleného klienta. Faktura ho nese a do
-  // faktury smí jen výkazy z tohoto spisu.
   const requestedProjectId = optionalString(formData, "projectId");
   const requestedCaseId = optionalString(formData, "caseId");
-  // Volitelný fakturující subjekt (jinak hlavní profil kanceláře).
   const issuerId = optionalString(formData, "issuerId");
   // Dedupe: a repeated id in the POST must not trip the count check below
   // (Prisma `id: { in }` collapses duplicates, so the raw list could be longer).
@@ -84,184 +306,19 @@ export async function createInvoiceFromWorkLogs(formData: FormData) {
   let invoiceId = "";
 
   await prisma.$transaction(async (tx) => {
-    const subject = await tx.subject.findFirst({
-      where: { id: subjectId, organizationId },
-    });
-    if (!subject) {
-      throw new Error("Klient nenalezen.");
-    }
-
-    // The project/case must belong to this client (org-scoped lookup + the
-    // shared hierarchy resolver: a case back-fills its project). A forged POST
-    // mixing another client's matter fails here.
-    let projectId: string | null = null;
-    let caseId: string | null = null;
-    if (requestedProjectId || requestedCaseId) {
-      const [project, legalCase] = await Promise.all([
-        requestedProjectId
-          ? tx.project.findFirst({
-              where: { id: requestedProjectId, organizationId },
-              select: { id: true, mainSubjectId: true },
-            })
-          : null,
-        requestedCaseId
-          ? tx.case.findFirst({
-              where: { id: requestedCaseId, organizationId },
-              select: {
-                id: true,
-                projectId: true,
-                project: { select: { mainSubjectId: true } },
-              },
-            })
-          : null,
-      ]);
-      if (
-        (requestedProjectId && !project) ||
-        (requestedCaseId && !legalCase)
-      ) {
-        throw new Error(INVOICE_MATTER_MISMATCH_MESSAGE);
-      }
-      let resolved;
-      try {
-        resolved = resolveMatterSelection(
-          {
-            subjectId,
-            projectId: requestedProjectId,
-            caseId: requestedCaseId,
-          },
-          {
-            project,
-            legalCase: legalCase
-              ? {
-                  id: legalCase.id,
-                  projectId: legalCase.projectId,
-                  mainSubjectId: legalCase.project.mainSubjectId,
-                }
-              : null,
-            // Více klientů na spisu: fakturovat lze i dalšímu klientovi
-            // projektu / případu. Skutečnou bránou je vazba výkazů níže —
-            // každý vybraný výkaz musí nést tohoto klienta i tento spis, a ty
-            // vznikly jen přes ověřený výběr (resolveVisibleMatterSelection).
-            additionalClientSubjectIds: [subjectId],
-          },
-        );
-      } catch {
-        throw new Error(INVOICE_MATTER_MISMATCH_MESSAGE);
-      }
-      if (resolved.subjectId !== subjectId) {
-        throw new Error(INVOICE_MATTER_MISMATCH_MESSAGE);
-      }
-      projectId = resolved.projectId;
-      caseId = resolved.caseId;
-    }
-
-    // Only work-logs the user may see (visibility), belonging to THIS client,
-    // approved, billable, and not yet invoiced. workLogVisibilityWhere carries
-    // the org clause; binding subjectId is the authoritative gate against a
-    // direct POST that mixes another client's work-logs onto this invoice.
-    const workLogs = await tx.workLog.findMany({
-      where: andWhere(workLogVisibilityWhere(currentUser), {
-        id: { in: workLogIds },
+    const { invoice, projectId, caseId, lineCount, totalCzk } =
+      await createInvoiceFromWorkLogsTx(tx, currentUser, {
         subjectId,
-        ...(projectId ? { projectId } : {}),
-        ...(caseId ? { caseId } : {}),
-        archivedAt: null,
-        billingStatus: "BILLABLE",
-        approvalStatus: "APPROVED",
-        invoicedAt: null,
-      }),
-      orderBy: { workDate: "asc" },
-    });
-    // Every selected id must resolve to an invoiceable work-log of this client.
-    // A mismatch means some id belongs to another client / isn't billable — fail
-    // loudly rather than silently issuing a partial or cross-client invoice.
-    if (workLogs.length !== workLogIds.length) {
-      throw new Error(
-        "Některý z vybraných výkazů nepatří tomuto klientovi nebo jej nelze fakturovat.",
-      );
-    }
-
-    const profile = await tx.organizationBillingProfile.findUnique({
-      where: { organizationId },
-    });
-    // DPH režim se řídí zvoleným fakturujícím subjektem (nebo profilem kanceláře).
-    let issuerVatPayer = profile?.vatPayer ?? false;
-    if (issuerId) {
-      const issuer = await tx.billingIssuer.findFirst({
-        where: { id: issuerId, organizationId, archivedAt: null },
-        select: { vatPayer: true },
+        requestedProjectId,
+        requestedCaseId,
+        issuerId,
+        workLogIds,
       });
-      if (!issuer) {
-        throw new Error("Vybraný fakturující subjekt nenalezen.");
-      }
-      issuerVatPayer = issuer.vatPayer;
-    }
-    const vatMode = vatModeForProfile(issuerVatPayer);
-
-    const lineInputs = workLogs.map((wl) => {
-      const hours = toNum(wl.hours);
-      const amount = toNum(wl.amountCzk);
-      const rate =
-        wl.hourlyRate != null
-          ? toNum(wl.hourlyRate)
-          : hours > 0 && wl.amountCzk != null
-            ? round2(amount / hours)
-            : 0;
-      // A work-log with a value but no rate and no hours can't be priced
-      // automatically — fail loudly instead of silently invoicing zero.
-      if (rate === 0 && amount > 0) {
-        throw new Error(
-          "Výkaz bez hodinové sazby a s nulovými hodinami nelze automaticky nacenit.",
-        );
-      }
-      return {
-        quantity: hours,
-        unitPriceCzk: rate,
-        vatRate: DEFAULT_VAT_RATE,
-        workLogId: wl.id,
-        description: wl.description?.trim() || "Právní služby",
-      };
-    });
-
-    const totals = computeInvoiceTotals(lineInputs, vatMode);
-
-    const created = await tx.invoice.create({
-      data: {
-        organizationId,
-        subjectId,
-        status: InvoiceStatus.DRAFT,
-        vatMode,
-        subtotalCzk: totals.subtotal,
-        vatCzk: totals.vat,
-        totalCzk: totals.total,
-        createdById: currentUser.id,
-        issuerId: issuerId || null,
-        projectId,
-        caseId,
-        lines: {
-          create: lineInputs.map((li, index) => {
-            const r = computeLine(li, vatMode);
-            return {
-              description: li.description,
-              quantity: li.quantity,
-              unit: "h",
-              unitPriceCzk: li.unitPriceCzk,
-              vatRate: vatMode === VatMode.NON_PAYER ? 0 : li.vatRate,
-              lineBaseCzk: r.base,
-              lineVatCzk: r.vat,
-              amountCzk: r.total,
-              workLogId: li.workLogId,
-              position: index,
-            };
-          }),
-        },
-      },
-    });
 
     await tx.auditLog.create({
       data: {
         entityType: "Invoice",
-        entityId: created.id,
+        entityId: invoice.id,
         action: "CREATE",
         changedById: currentUser.id,
         organizationId: currentUser.organizationId,
@@ -269,19 +326,125 @@ export async function createInvoiceFromWorkLogs(formData: FormData) {
           subjectId,
           projectId,
           caseId,
-          status: created.status,
-          lineCount: lineInputs.length,
-          totalCzk: totals.total,
+          status: invoice.status,
+          lineCount,
+          totalCzk,
         }),
       },
     });
 
-    invoiceId = created.id;
+    invoiceId = invoice.id;
   });
 
   revalidatePath("/billing/invoices");
   revalidatePath("/billing");
   redirect(`/billing/invoices/${invoiceId}`);
+}
+
+// „Označit jako vyfakturované“ na /billing: doklad vystavil jiný systém (nebo
+// advokát sám), tady se jen eviduje, že vybrané výkazy klienta jsou
+// vyfakturované. Vzniká externí faktura — rovnou ISSUED, bez čísla z řady
+// kanceláře a bez snapshotů — aby se výkazy uzamkly stejně jako u vystavené
+// faktury a bylo kam evidovat úhrady. Omyl se vrací stornem faktury
+// (cancelInvoice výkazy uvolní). Fakturujícího určují samy výkazy
+// (WorkLog.billingIssuerId), ne formulář.
+export async function markWorkLogsInvoiced(formData: FormData) {
+  const prisma = getPrisma();
+  const currentUser = await getCurrentUser();
+  await assertCanAccessModule(currentUser, "module.billing");
+  assertCanManageInvoices(currentUser);
+
+  const organizationId = currentUser.organizationId;
+  let error: BillingActionCode | undefined;
+  try {
+    // Výkaz bez vlastního klienta (starší data) na fakturu nepatří.
+    const subjectId = optionalString(formData, "subjectId");
+    if (!subjectId) {
+      throw new BillingActionError("client");
+    }
+    let workLogIds: string[];
+    try {
+      workLogIds = parseBulkWorkLogIds(formData);
+    } catch (selectionError) {
+      if (selectionError instanceof ApprovalSelectionError) {
+        throw new BillingActionError("selection");
+      }
+      throw selectionError;
+    }
+    const issueDate = optionalDate(formData, "issueDate") ?? new Date();
+    if (Number.isNaN(issueDate.getTime())) {
+      throw new BillingActionError("date");
+    }
+    const externalNumber =
+      optionalString(formData, "externalNumber")?.slice(0, 64) ?? null;
+
+    await prisma.$transaction(
+      async (tx) => {
+        // Same serialization with approval decisions / other invoices as
+        // issueInvoice: lock first, validate the state after.
+        await tx.$queryRaw`SELECT id FROM "workLogs" WHERE id = ANY(${workLogIds}::text[]) AND "organizationId" = ${organizationId} ORDER BY id FOR UPDATE`;
+
+        const issuers = await tx.workLog.findMany({
+          where: { id: { in: workLogIds }, organizationId },
+          select: { billingIssuerId: true },
+          distinct: ["billingIssuerId"],
+        });
+        if (issuers.length > 1) {
+          throw new BillingActionError("mixedIssuers");
+        }
+
+        const { invoice, lineCount, totalCzk } =
+          await createInvoiceFromWorkLogsTx(tx, currentUser, {
+            subjectId,
+            requestedProjectId: null,
+            requestedCaseId: null,
+            issuerId: issuers[0]?.billingIssuerId ?? null,
+            workLogIds,
+            extra: {
+              status: InvoiceStatus.ISSUED,
+              external: true,
+              externalNumber,
+              issueDate,
+              issuedById: currentUser.id,
+            },
+          });
+
+        await tx.workLog.updateMany({
+          where: { id: { in: workLogIds }, invoicedAt: null },
+          data: { invoicedAt: issueDate, invoicedInvoiceId: invoice.id },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            entityType: "Invoice",
+            entityId: invoice.id,
+            action: "ISSUE_EXTERNAL",
+            changedById: currentUser.id,
+            organizationId,
+            newValue: auditJson({
+              subjectId,
+              issuerId: invoice.issuerId,
+              status: invoice.status,
+              externalNumber,
+              lineCount,
+              totalCzk,
+            }),
+          },
+        });
+      },
+      { timeout: 30_000 },
+    );
+  } catch (caught) {
+    if (!(caught instanceof BillingActionError)) {
+      throw caught;
+    }
+    error = caught.code;
+  }
+
+  revalidatePath("/billing");
+  revalidatePath("/billing/invoices");
+  revalidatePath("/work-logs");
+  redirect(billingReturnPath(formData.get("returnTo"), error));
 }
 
 // B-3: issue a DRAFT → ISSUED. Assigns a gap-free number under a FOR UPDATE
@@ -681,6 +844,9 @@ export async function emailInvoice(formData: FormData) {
   }
   if (!EMAILABLE_STATUSES.has(invoice.status)) {
     throw new Error("E-mailem lze odeslat jen vystavenou fakturu.");
+  }
+  if (invoice.external) {
+    throw new Error(EXTERNAL_INVOICE_MESSAGE);
   }
 
   const subjectEmail = pickInvoiceRecipient(

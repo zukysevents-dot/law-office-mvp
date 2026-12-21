@@ -5,7 +5,7 @@ import {
   deleteDraftInvoice,
   issueInvoice,
 } from "@/app/actions/invoices";
-import { recordPayment } from "@/app/actions/payments";
+import { deletePayment, recordPayment } from "@/app/actions/payments";
 import { markInvoiceSent, sendReminder } from "@/app/actions/reminders";
 import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field";
 import { InvoiceEmailForm } from "@/components/invoice-email-form";
@@ -28,7 +28,10 @@ import {
   vatModeLabels,
 } from "@/lib/labels";
 import {
+  EXTERNAL_INVOICE_MESSAGE,
   invoiceDetailInclude,
+  invoiceDisplayNumber,
+  invoiceIssuerName,
   type InvoiceDetail,
 } from "@/lib/invoices";
 import {
@@ -77,6 +80,9 @@ export default async function InvoiceDetailPage({
   const invoice = result.data;
   const isDraft = invoice?.status === "DRAFT";
   const isCancelled = invoice?.status === "CANCELLED";
+  // Externí faktura = jen evidence dokladu vystaveného jinde: bez tisku,
+  // exportů, e-mailu a upomínek (akce a routy je odmítají i na serveru).
+  const isExternal = invoice?.external ?? false;
   const paidTotal = invoice
     ? invoice.payments.reduce((sum, p) => sum + Number(p.amountCzk), 0)
     : 0;
@@ -85,14 +91,17 @@ export default async function InvoiceDetailPage({
   return (
     <>
       <PageHeader
-        title={invoice?.number ?? "Rozpracovaná faktura"}
+        title={
+          (invoice ? invoiceDisplayNumber(invoice) : null) ??
+          "Rozpracovaná faktura"
+        }
         description={invoice ? invoice.subject.name : "Detail faktury"}
         action={
           <div className="flex gap-2">
             <ButtonLink href="/billing/invoices" variant="secondary">
               Zpět na faktury
             </ButtonLink>
-            {invoice && !isDraft ? (
+            {invoice && !isDraft && !isExternal ? (
               <ButtonLink
                 href={`/billing/invoices/${invoice.id}/print`}
                 variant="ghost"
@@ -100,7 +109,7 @@ export default async function InvoiceDetailPage({
                 Tisk / PDF
               </ButtonLink>
             ) : null}
-            {invoice && !isDraft && !isCancelled ? (
+            {invoice && !isDraft && !isCancelled && !isExternal ? (
               <ButtonLink
                 href={`/billing/invoices/${invoice.id}/isdoc`}
                 variant="ghost"
@@ -108,7 +117,7 @@ export default async function InvoiceDetailPage({
                 Export ISDOC
               </ButtonLink>
             ) : null}
-            {invoice && !isDraft && !isCancelled ? (
+            {invoice && !isDraft && !isCancelled && !isExternal ? (
               <ButtonLink
                 href={`/billing/invoices/${invoice.id}/pohoda`}
                 variant="ghost"
@@ -124,6 +133,12 @@ export default async function InvoiceDetailPage({
       {invoice ? (
         <>
           <Section title="Údaje faktury">
+            {isExternal ? (
+              <p className="mb-4 rounded-md border border-[#dce4e8] bg-[#f6f8f9] px-3 py-2 text-sm text-[#566673]">
+                {EXTERNAL_INVOICE_MESSAGE} Výkazy jsou uzamčené jako
+                vyfakturované; omyl vrátíte stornem níže.
+              </p>
+            ) : null}
             <dl className="grid gap-4 sm:grid-cols-3">
               <div>
                 <dt className="text-xs font-medium text-stone-500">Stav</dt>
@@ -137,6 +152,12 @@ export default async function InvoiceDetailPage({
                 <dt className="text-xs font-medium text-stone-500">Klient</dt>
                 <dd className="mt-1 text-sm font-medium text-[#0e1822]">
                   {invoice.subject.name}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium text-stone-500">Fakturuje</dt>
+                <dd className="mt-1 text-sm text-stone-700">
+                  {invoiceIssuerName(invoice)}
                 </dd>
               </div>
               <div>
@@ -277,6 +298,7 @@ export default async function InvoiceDetailPage({
 
           {!isDraft && !isCancelled ? (
             <>
+              {isExternal ? null : (
               <Section title="Odeslání klientovi">
                 <InvoiceEmailForm
                   invoiceId={invoice.id}
@@ -298,6 +320,7 @@ export default async function InvoiceDetailPage({
                   </form>
                 ) : null}
               </Section>
+              )}
 
               <Section title="Úhrady">
                 <dl className="mb-4 grid gap-4 sm:grid-cols-3">
@@ -327,6 +350,7 @@ export default async function InvoiceDetailPage({
                           <th>Metoda</th>
                           <th className="text-right">Částka</th>
                           <th>Poznámka</th>
+                          <th>Oprava</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -338,6 +362,26 @@ export default async function InvoiceDetailPage({
                               {formatMoney(payment.amountCzk)}
                             </td>
                             <td>{payment.note ?? "—"}</td>
+                            <td>
+                              <form action={deletePayment}>
+                                <input
+                                  type="hidden"
+                                  name="invoiceId"
+                                  value={invoice.id}
+                                />
+                                <input
+                                  type="hidden"
+                                  name="paymentId"
+                                  value={payment.id}
+                                />
+                                <ConfirmSubmitButton
+                                  message={`Opravdu odebrat úhradu ${formatMoney(payment.amountCzk)} ze dne ${formatDate(payment.paidAt)}? Stav faktury se přepočítá.`}
+                                  pendingLabel="Odebírám…"
+                                >
+                                  Odebrat
+                                </ConfirmSubmitButton>
+                              </form>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -392,7 +436,7 @@ export default async function InvoiceDetailPage({
                 ) : null}
               </Section>
 
-              {invoice.status !== "PAID" ? (
+              {invoice.status !== "PAID" && !isExternal ? (
                 <Section title="Upomínky">
                   {invoice.reminders.length > 0 ? (
                     <div className="table-scroll">

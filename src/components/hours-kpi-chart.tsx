@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -72,6 +73,39 @@ function bucketAriaLabel(bucket: HoursKpiBucket) {
   return parts.join(", ");
 }
 
+// Sloupec grafu. S `href` je to odkaz na výkazy daného období (dashboard),
+// jinak jen popsaný obrázek. data-kpi-* atributy zůstávají na obalu (e2e).
+function BucketCell({
+  href,
+  label,
+  children,
+  ...data
+}: {
+  href?: string;
+  label: string;
+  children: ReactNode;
+  "data-kpi-bucket": string;
+  "data-kpi-current"?: string;
+}) {
+  const className =
+    "group relative block h-full min-w-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-[#0e1822]/40";
+  return href ? (
+    <Link
+      href={href}
+      prefetch={false}
+      className={className}
+      aria-label={`${label}. Zobrazit výkazy.`}
+      {...data}
+    >
+      {children}
+    </Link>
+  ) : (
+    <div role="img" tabIndex={0} className={className} aria-label={label} {...data}>
+      {children}
+    </div>
+  );
+}
+
 function SummaryRow({
   label,
   value,
@@ -113,12 +147,15 @@ export function HoursKpiChart({
   emptyHint,
   planHint,
   caption,
+  bucketHref,
 }: {
   buckets: HoursKpiBucket[];
   summary: HoursKpiSummary;
   emptyHint?: ReactNode;
   planHint?: ReactNode;
   caption: string;
+  /** Kam vede klik na sloupec (výkazy daného dne / týdne); bez něj není odkaz. */
+  bucketHref?: (bucket: HoursKpiBucket) => string;
 }) {
   const maxValue = Math.max(
     0,
@@ -220,12 +257,10 @@ export function HoursKpiChart({
               const stackTop = billablePct + nonBillablePct;
               const label = bucketAriaLabel(bucket);
               return (
-                <div
+                <BucketCell
                   key={bucket.key}
-                  role="img"
-                  className="group relative h-full min-w-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-[#0e1822]/40"
-                  tabIndex={0}
-                  aria-label={label}
+                  href={bucketHref?.(bucket)}
+                  label={label}
                   data-kpi-bucket={bucket.key}
                   data-kpi-current={bucket.current ? "true" : undefined}
                 >
@@ -312,7 +347,7 @@ export function HoursKpiChart({
                       </p>
                     ) : null}
                   </div>
-                </div>
+                </BucketCell>
               );
             })}
           </div>

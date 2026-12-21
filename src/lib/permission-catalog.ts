@@ -486,7 +486,7 @@ export const PERMISSION_CATALOG: readonly PermissionDef[] = [
     key: "function.archiveRecords",
     label: "Archivuje a obnovuje záznamy",
     description:
-      "Archivace a obnovení subjektů, projektů, případů, úkolů, výkazů, referencí a dokumentů.",
+      "Archivace a obnovení subjektů, projektů, případů, úkolů, výkazů, referencí a dokumentů. Včetně trvalého smazání subjektu, na který není nic navázáno.",
     defaults: LEADERSHIP,
   },
   {

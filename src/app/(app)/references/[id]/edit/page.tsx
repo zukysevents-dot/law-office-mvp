@@ -11,6 +11,7 @@ import { Field, SelectInput, TextArea, TextInput } from "@/components/form-field
 import { PageHeader } from "@/components/page-header";
 import { Section } from "@/components/section";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { SearchableField } from "@/components/ui/searchable-select";
 import { DatabaseNotice } from "@/components/ui/database-notice";
 import { EmptyState } from "@/components/ui/empty-state";
 import { getCurrentUser } from "@/lib/auth";
@@ -159,37 +160,38 @@ export default async function ReferenceEditPage({ params }: ReferenceEditProps) 
               </Field>
             </div>
             <div className="grid gap-4 md:grid-cols-3">
-              <Field label="Subjekt">
-                <SelectInput name="subjectId" defaultValue={reference.subjectId ?? ""}>
-                  <option value="">Bez subjektu</option>
-                  {subjects.map((subject) => (
-                    <option key={subject.id} value={subject.id}>
-                      {subject.name}
-                      {subject.ico ? `, IČO ${subject.ico}` : ""}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
-              <Field label="Projekt">
-                <SelectInput name="projectId" defaultValue={reference.projectId ?? ""}>
-                  <option value="">Bez projektu</option>
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
-              <Field label="Případ">
-                <SelectInput name="caseId" defaultValue={reference.caseId ?? ""}>
-                  <option value="">Bez případu</option>
-                  {cases.map((legalCase) => (
-                    <option key={legalCase.id} value={legalCase.id}>
-                      {legalCase.name} / {legalCase.project.name}
-                    </option>
-                  ))}
-                </SelectInput>
-              </Field>
+              <SearchableField
+                label="Subjekt"
+                name="subjectId"
+                defaultValue={reference.subjectId ?? ""}
+                emptyLabel="Bez subjektu"
+                options={subjects.map((subject) => ({
+                  value: subject.id,
+                  label: subject.ico
+                    ? `${subject.name}, IČO ${subject.ico}`
+                    : subject.name,
+                }))}
+              />
+              <SearchableField
+                label="Projekt"
+                name="projectId"
+                defaultValue={reference.projectId ?? ""}
+                emptyLabel="Bez projektu"
+                options={projects.map((project) => ({
+                  value: project.id,
+                  label: project.name,
+                }))}
+              />
+              <SearchableField
+                label="Případ"
+                name="caseId"
+                defaultValue={reference.caseId ?? ""}
+                emptyLabel="Bez případu"
+                options={cases.map((legalCase) => ({
+                  value: legalCase.id,
+                  label: `${legalCase.name} / ${legalCase.project.name}`,
+                }))}
+              />
             </div>
             <div className="grid gap-4 md:grid-cols-3">
               <Field label="Hodnota v Kč">

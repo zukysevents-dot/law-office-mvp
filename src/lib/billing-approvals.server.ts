@@ -58,6 +58,10 @@ export type ApprovalQueueRow = {
   description: string | null;
   billingStatus: BillingStatus;
   approvalStatus: ApprovalStatus;
+  /** Kdo výkaz fakturuje; null = profil kanceláře. */
+  billingIssuerId: string | null;
+  /** Jméno uloženého fakturujícího (i archivovaného, který už není v nabídce). */
+  billingIssuerName: string | null;
 };
 
 export type ApprovalQueueData = {
@@ -68,8 +72,16 @@ export type ApprovalQueueData = {
   /** Whether rates are shown (and editable) on the cards. */
   showRates: boolean;
   users: Array<{ id: string; name: string }>;
-  /** Krok vykazování kanceláře v minutách (6 = 0,1 h, 15 = 0,25 h). */
+  /** Krok vykazování kanceláře v minutách (3 = 0,05 h, 6 = 0,1 h, 15 = 0,25 h). */
   timeIncrementMinutes: number;
+  /**
+   * Další fakturující subjekty kanceláře pro pole „Fakturuje“ — jen id a název
+   * (jde do klientské komponenty; bankovní údaje tam nesmí). Prázdné = kancelář
+   * fakturuje jen svým profilem a pole se nevykreslí.
+   */
+  issuers: Array<{ id: string; name: string }>;
+  /** Název hlavního fakturačního profilu kanceláře (volba „kancelář“). */
+  officeIssuerName: string;
   options: {
     subjects: Array<{ id: string; name: string }>;
     projects: Array<{
@@ -102,7 +114,15 @@ export async function loadApprovalQueue(
   const scope = approvalScopeWhere(user, access);
   const where = andWhere(scope, approvalFilterWhere(filters));
 
-  const [rows, aggregate, groups, orgUsers, organization] = await Promise.all([
+  const [
+    rows,
+    aggregate,
+    groups,
+    orgUsers,
+    organization,
+    issuers,
+    billingProfile,
+  ] = await Promise.all([
     prisma.workLog.findMany({
       where,
       orderBy: [{ workDate: "desc" }, { createdAt: "desc" }],
@@ -124,7 +144,16 @@ export async function loadApprovalQueue(
     getOrgUserOptions(user),
     prisma.organization.findUnique({
       where: { id: user.organizationId },
-      select: { billingTimeIncrementMinutes: true },
+      select: { billingTimeIncrementMinutes: true, name: true },
+    }),
+    prisma.billingIssuer.findMany({
+      where: { organizationId: user.organizationId, archivedAt: null },
+      orderBy: { legalName: "asc" },
+      select: { id: true, legalName: true },
+    }),
+    prisma.organizationBillingProfile.findUnique({
+      where: { organizationId: user.organizationId },
+      select: { legalName: true },
     }),
   ]);
 
@@ -210,6 +239,8 @@ export async function loadApprovalQueue(
       description: row.description,
       billingStatus: row.billingStatus,
       approvalStatus: row.approvalStatus,
+      billingIssuerId: row.billingIssuerId,
+      billingIssuerName: row.billingIssuer?.legalName ?? null,
     })),
     totals: {
       count: aggregate._count._all,
@@ -220,6 +251,9 @@ export async function loadApprovalQueue(
     showRates,
     users: orgUsers,
     timeIncrementMinutes: organization?.billingTimeIncrementMinutes ?? 15,
+    issuers: issuers.map((issuer) => ({ id: issuer.id, name: issuer.legalName })),
+    officeIssuerName:
+      billingProfile?.legalName ?? organization?.name ?? "Kancelář",
     options: {
       subjects: subjects.map((subject) => ({
         id: subject.id,

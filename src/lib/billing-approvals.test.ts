@@ -18,8 +18,11 @@ import {
   formatItemCount,
   formatItemCountAccusative,
   hasApprovalFilters,
+  OFFICE_ISSUER_VALUE,
+  parseBillingIssuerChoice,
   parseBulkWorkLogIds,
   readApprovalFilters,
+  returnToApprovalData,
 } from "./billing-approvals";
 
 const reader = (values: Record<string, string>) => (key: string) =>
@@ -295,6 +298,65 @@ test("applyApprovalDecision bez sazby nemá částku", () => {
       .amountCzk,
     null,
   );
+});
+
+test("applyApprovalDecision: datum práce jen když ho karta poslala", () => {
+  const edits = { hours: 1.5, description: null, userId: null };
+  const workDate = new Date("2031-02-10T00:00:00.000Z");
+  assert.deepEqual(
+    applyApprovalDecision(pending, "APPROVE", { ...edits, workDate }, now).workDate,
+    workDate,
+  );
+  assert.equal(
+    "workDate" in applyApprovalDecision(pending, "APPROVE", { ...edits, workDate: null }, now),
+    false,
+  );
+  assert.equal("workDate" in applyApprovalDecision(pending, "APPROVE", edits, now), false);
+});
+
+test("returnToApprovalData: schválený i zamítnutý výkaz jen znovu čeká", () => {
+  for (const approvalStatus of [ApprovalStatus.APPROVED, ApprovalStatus.REJECTED]) {
+    assert.deepEqual(returnToApprovalData({ ...pending, approvalStatus }), {
+      approvalStatus: ApprovalStatus.SUBMITTED,
+      billingStatus: BillingStatus.BILLABLE,
+      archivedAt: null,
+    });
+  }
+});
+
+test("returnToApprovalData: odpis je zase fakturovatelný s částkou hodiny × sazba", () => {
+  assert.deepEqual(
+    returnToApprovalData({
+      ...pending,
+      approvalStatus: ApprovalStatus.APPROVED,
+      billingStatus: BillingStatus.VISIBLE_WRITE_OFF,
+    }),
+    {
+      approvalStatus: ApprovalStatus.SUBMITTED,
+      billingStatus: BillingStatus.BILLABLE,
+      archivedAt: null,
+      amountCzk: 3000,
+    },
+  );
+  // Skrytý odpis je archivovaný – vrácením se z archivu vrací do fronty.
+  const hidden = returnToApprovalData({
+    ...pending,
+    approvalStatus: ApprovalStatus.APPROVED,
+    billingStatus: BillingStatus.HIDDEN_WRITE_OFF,
+    archivedAt: now,
+    hourlyRate: null,
+  });
+  assert.equal(hidden.archivedAt, null);
+  assert.equal(hidden.billingStatus, BillingStatus.BILLABLE);
+  assert.equal(hidden.amountCzk, null);
+});
+
+test("parseBillingIssuerChoice: chybí / prázdné = neměnit, kancelář = null", () => {
+  assert.equal(parseBillingIssuerChoice(null), undefined);
+  assert.equal(parseBillingIssuerChoice(""), undefined);
+  assert.equal(parseBillingIssuerChoice("x".repeat(65)), undefined);
+  assert.equal(parseBillingIssuerChoice(OFFICE_ISSUER_VALUE), null);
+  assert.equal(parseBillingIssuerChoice(" issuer1 "), "issuer1");
 });
 
 test("formatItemCount: česká plurálka", () => {

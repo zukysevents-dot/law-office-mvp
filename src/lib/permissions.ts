@@ -369,6 +369,12 @@ export function canApproveWorkLogs(user: PermissionInput) {
   return hasPermission(user, "function.approveWorkLogs");
 }
 
+// „Upravuje výkazy ostatních“: edits colleagues' work logs and may reassign a
+// log to another worker.
+export function canEditAllWorkLogs(user: PermissionInput) {
+  return hasPermission(user, "function.editAllWorkLogs");
+}
+
 export function assertCanApproveBilling(user: PermissionInput) {
   if (!canApproveWorkLogs(user)) {
     throw new Error("Nemáte oprávnění schvalovat fakturační podklady.");
@@ -1397,7 +1403,7 @@ export function canEditRecord(
     return true;
   }
 
-  if (type === "WorkLog" && hasPermission(user, "function.editAllWorkLogs")) {
+  if (type === "WorkLog" && canEditAllWorkLogs(user)) {
     return true;
   }
 

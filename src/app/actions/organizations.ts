@@ -38,6 +38,7 @@ import {
 import { loadEffectivePermissions } from "@/lib/permission-store.server";
 import { getPrisma } from "@/lib/prisma";
 import { notifyOrgAdminsAboutNewMember } from "@/lib/user-invitations";
+import { normalizeBillingTimeIncrement } from "@/lib/work-logs/time-rounding";
 
 const TRIAL_DEFAULT_DAYS = 30;
 
@@ -563,6 +564,12 @@ export async function deactivateMember(formData: FormData) {
       deactivatedAt: new Date(),
     },
   });
+  // Odhlásí všechna zařízení: session cookie platí 30 dní a po případné
+  // reaktivaci člena by se jinak starý prohlížeč přihlásil bez hesla.
+  await prisma.user.update({
+    where: { id: member.userId },
+    data: { sessionVersion: { increment: 1 } },
+  });
 
   await prisma.auditLog.create({
     data: {
@@ -679,7 +686,7 @@ export async function updateBillingTimeIncrement(formData: FormData) {
   const organizationId = requiredString(formData, "organizationId");
   const actor = await authorizeOrgAction(organizationId);
   const requested = optionalNumber(formData, "billingTimeIncrementMinutes");
-  const billingTimeIncrementMinutes = requested === 6 ? 6 : 15;
+  const billingTimeIncrementMinutes = normalizeBillingTimeIncrement(requested);
   const prisma = getPrisma();
   const old = await prisma.organization.findUniqueOrThrow({
     where: { id: organizationId },

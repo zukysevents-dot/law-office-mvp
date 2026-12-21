@@ -1,20 +1,27 @@
 import type { NextRequest } from "next/server";
 
-import ExcelJS from "exceljs";
-
 import { ModuleKey } from "@/generated/prisma/enums";
 import { getCurrentUser } from "@/lib/auth";
 import { assertModuleEnabled } from "@/lib/entitlements";
 import {
   billingFilterWhere,
+  billingStatusWhere,
   billingWorkLogInclude,
-  invoiceableWorkLogWhere,
+  effectiveBillingPeriod,
+  parseBillingPeriod,
   readBillingFilters,
   type BillingWorkLog,
 } from "@/lib/billing";
 import { csvCell, csvNumber } from "@/lib/export/csv";
+import {
+  buildXlsx,
+  productFormula,
+  xlsxResponse,
+  type XlsxColumn,
+} from "@/lib/export/xlsx";
 import { formatCaseLabel, formatDateUtc } from "@/lib/format";
 import { getPrisma } from "@/lib/prisma";
+import { formatRetainerPeriod } from "@/lib/retainer-billing";
 import {
   andWhere,
   assertCanManageInvoices,
@@ -36,7 +43,25 @@ const HEADERS = [
   "Částka (CZK)",
   "Právní oblast",
   "Popis",
+  "Fakturuje",
+  "Stav",
+  "Fakturační období",
 ];
+
+// Same three columns in CSV and XLSX: who invoices the log, where it stands
+// and the month it is billed in (deferred month, else the month of the work).
+function billingColumns(row: BillingWorkLog, officeIssuerName: string) {
+  const period = parseBillingPeriod(effectiveBillingPeriod(row));
+  return {
+    issuer: row.billingIssuer?.legalName ?? officeIssuerName,
+    status: row.invoicedAt
+      ? "Vyfakturováno"
+      : row.billingPeriod
+        ? "Odloženo"
+        : "K fakturaci",
+    period: period ? formatRetainerPeriod(period.year, period.month) : "",
+  };
+}
 
 function toNumber(value: unknown) {
   if (value === null || value === undefined) {
@@ -46,9 +71,10 @@ function toNumber(value: unknown) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function buildCsv(rows: BillingWorkLog[]) {
+function buildCsv(rows: BillingWorkLog[], officeIssuerName: string) {
   const lines = [HEADERS.map(csvCell).join(";")];
   for (const row of rows) {
+    const billing = billingColumns(row, officeIssuerName);
     lines.push(
       [
         formatDateUtc(row.workDate),
@@ -61,6 +87,9 @@ function buildCsv(rows: BillingWorkLog[]) {
         csvNumber(toNumber(row.amountCzk)),
         row.legalArea ?? "",
         row.description ?? "",
+        billing.issuer,
+        billing.status,
+        billing.period,
       ]
         .map((cell) => csvCell(String(cell)))
         .join(";"),
@@ -70,28 +99,32 @@ function buildCsv(rows: BillingWorkLog[]) {
   return `﻿${lines.join("\r\n")}`;
 }
 
-async function buildXlsx(rows: BillingWorkLog[]) {
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet("Fakturační podklady");
+const XLSX_COLUMNS: XlsxColumn[] = [
+  { header: "Datum", key: "date", width: 12 },
+  { header: "Klient", key: "subject", width: 28 },
+  { header: "Projekt", key: "project", width: 24 },
+  { header: "Případ", key: "case", width: 24 },
+  { header: "Pracovník", key: "user", width: 20 },
+  { header: "Hodiny", key: "hours", width: 10, numFmt: "0.00", sum: true },
+  { header: "Sazba", key: "rate", width: 12, numFmt: "#,##0.00" },
+  {
+    header: "Částka (CZK)",
+    key: "amount",
+    width: 14,
+    numFmt: "#,##0.00",
+    sum: true,
+  },
+  { header: "Právní oblast", key: "legalArea", width: 18 },
+  { header: "Popis", key: "description", width: 40 },
+  { header: "Fakturuje", key: "issuer", width: 26 },
+  { header: "Stav", key: "status", width: 16 },
+  { header: "Fakturační období", key: "period", width: 18 },
+];
 
-  sheet.columns = [
-    { header: "Datum", key: "date", width: 12 },
-    { header: "Klient", key: "subject", width: 28 },
-    { header: "Projekt", key: "project", width: 24 },
-    { header: "Případ", key: "case", width: 24 },
-    { header: "Pracovník", key: "user", width: 20 },
-    { header: "Hodiny", key: "hours", width: 10 },
-    { header: "Sazba", key: "rate", width: 12 },
-    { header: "Částka (CZK)", key: "amount", width: 14 },
-    { header: "Právní oblast", key: "legalArea", width: 18 },
-    { header: "Popis", key: "description", width: 40 },
-  ];
-  sheet.getRow(1).font = { bold: true };
-
-  for (const row of rows) {
-    sheet.addRow({
-      // Write the date as a preformatted UTC string so the .xlsx never shifts
-      // the calendar day via ExcelJS's local-timezone serial conversion.
+function buildBillingXlsx(rows: BillingWorkLog[], officeIssuerName: string) {
+  return buildXlsx(
+    XLSX_COLUMNS,
+    rows.map((row) => ({
       date: formatDateUtc(row.workDate),
       subject: row.subject?.name ?? "",
       project: row.project?.name ?? "",
@@ -102,26 +135,14 @@ async function buildXlsx(rows: BillingWorkLog[]) {
       amount: toNumber(row.amountCzk),
       legalArea: row.legalArea ?? "",
       description: row.description ?? "",
-    });
-  }
-
-  const totalHours = rows.reduce((sum, row) => sum + (toNumber(row.hours) ?? 0), 0);
-  const totalAmount = rows.reduce(
-    (sum, row) => sum + (toNumber(row.amountCzk) ?? 0),
-    0,
+      ...billingColumns(row, officeIssuerName),
+    })),
+    {
+      sheetName: "Fakturační podklady",
+      totalLabel: { key: "user", text: "Celkem" },
+      rowFormula: { amount: productFormula("hours", "rate", "amount") },
+    },
   );
-  const totalRow = sheet.addRow({
-    user: "Celkem",
-    hours: totalHours,
-    amount: totalAmount,
-  });
-  totalRow.font = { bold: true };
-
-  sheet.getColumn("hours").numFmt = "0.00";
-  sheet.getColumn("rate").numFmt = "#,##0.00";
-  sheet.getColumn("amount").numFmt = "#,##0.00";
-
-  return workbook.xlsx.writeBuffer();
 }
 
 export async function GET(request: NextRequest) {
@@ -136,18 +157,26 @@ export async function GET(request: NextRequest) {
   const format = searchParams.get("format") === "csv" ? "csv" : "xlsx";
   const filters = readBillingFilters((key) => searchParams.get(key) ?? "");
 
-  const rows: BillingWorkLog[] = await prisma.workLog.findMany({
-    where: andWhere(
-      invoiceableWorkLogWhere,
-      workLogVisibilityWhere(currentUser),
-      billingFilterWhere(filters),
-    ),
-    orderBy: [{ workDate: "desc" }, { createdAt: "desc" }],
-    include: billingWorkLogInclude,
-  });
+  // Same rows as the /billing page for the same filters (status, month, issuer).
+  const [rows, billingProfile] = await Promise.all([
+    prisma.workLog.findMany({
+      where: andWhere(
+        billingStatusWhere(filters.status),
+        workLogVisibilityWhere(currentUser),
+        billingFilterWhere(filters),
+      ),
+      orderBy: [{ workDate: "desc" }, { createdAt: "desc" }],
+      include: billingWorkLogInclude,
+    }),
+    prisma.organizationBillingProfile.findUnique({
+      where: { organizationId: currentUser.organizationId },
+      select: { legalName: true },
+    }),
+  ]);
+  const officeIssuerName = `${billingProfile?.legalName ?? "Kancelář"} (kancelář)`;
 
   if (format === "csv") {
-    return new Response(buildCsv(rows), {
+    return new Response(buildCsv(rows, officeIssuerName), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition":
@@ -156,12 +185,8 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const buffer = await buildXlsx(rows);
-  return new Response(buffer, {
-    headers: {
-      "Content-Type":
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": 'attachment; filename="fakturacni-podklady.xlsx"',
-    },
-  });
+  return xlsxResponse(
+    "fakturacni-podklady.xlsx",
+    await buildBillingXlsx(rows, officeIssuerName),
+  );
 }

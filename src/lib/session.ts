@@ -7,7 +7,20 @@
 const ALG = { name: "HMAC", hash: "SHA-256" } as const;
 
 export const SESSION_COOKIE = "session";
-export const SESSION_MAX_AGE = 60 * 60 * 8; // 8 hours
+export const SESSION_MAX_AGE = 60 * 60 * 24 * 30; // 30 days, sliding (see renewedSessionToken)
+// A token is re-issued at most once a day: no Set-Cookie on every prefetch, and
+// a request still in flight during logout practically never revives the cookie.
+export const SESSION_RENEW_AFTER = 60 * 60 * 24;
+
+// The one set of cookie attributes, shared by the login/password-change write
+// (session-cookie.ts) and the sliding renewal in the proxy, so they cannot drift.
+export const sessionCookieOptions = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax",
+  path: "/",
+  maxAge: SESSION_MAX_AGE,
+} as const;
 
 function secret(): string {
   const value = process.env.SESSION_SECRET?.trim();
@@ -67,6 +80,8 @@ export async function signSession(
 export type SessionPayload = {
   userId: string;
   sessionVersion: number;
+  /** Unix seconds. */
+  expiresAt: number;
 };
 
 export async function verifySessionPayload(
@@ -108,7 +123,20 @@ export async function verifySessionPayload(
   const exp = Number(expString);
   if (!Number.isFinite(exp) || exp * 1000 < Date.now()) return null;
 
-  return { userId, sessionVersion };
+  return { userId, sessionVersion, expiresAt: exp };
+}
+
+// Sliding renewal: a fresh full-length token for a verified session that is
+// older than SESSION_RENEW_AFTER, otherwise null. It keeps the token's OWN
+// sessionVersion, so the DB check in getAuthUser still rejects a session
+// revoked by a password change or deactivation — renewal never extends access.
+export async function renewedSessionToken(
+  session: SessionPayload,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<string | null> {
+  const age = SESSION_MAX_AGE - (session.expiresAt - nowSeconds);
+  if (age < SESSION_RENEW_AFTER) return null;
+  return signSession(session.userId, SESSION_MAX_AGE, session.sessionVersion);
 }
 
 export async function verifySession(

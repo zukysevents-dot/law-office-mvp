@@ -2,6 +2,7 @@ import { saveBillingProfile } from "@/app/actions/billing-profile";
 import {
   archiveBillingIssuer,
   createBillingIssuer,
+  updateBillingIssuerRegistrationNote,
 } from "@/app/actions/billing-issuers";
 import { Field, TextInput, TextArea } from "@/components/form-field";
 import { PageHeader } from "@/components/page-header";
@@ -25,7 +26,11 @@ type BillingIssuerRow = {
   ico: string | null;
   dic: string | null;
   vatPayer: boolean;
+  registrationNote: string | null;
 };
+
+const REGISTRATION_LABEL = "Ev. č. ČAK / zápis v rejstříku";
+const REGISTRATION_PLACEHOLDER = "Např. advokát zapsaný u ČAK pod ev. č. 12345";
 
 type BillingProfileData = {
   allowed: boolean;
@@ -59,6 +64,7 @@ export default async function BillingSettingsPage() {
             ico: true,
             dic: true,
             vatPayer: true,
+            registrationNote: true,
           },
         }),
       ]);
@@ -111,6 +117,16 @@ export default async function BillingSettingsPage() {
                 defaultValue={profile?.address ?? ""}
                 placeholder="Ulice a č. p., město, PSČ"
               />
+            </Field>
+            <Field label={REGISTRATION_LABEL}>
+              <TextInput
+                name="registrationNote"
+                defaultValue={profile?.registrationNote ?? ""}
+                placeholder={REGISTRATION_PLACEHOLDER}
+              />
+              <p className="mt-1 text-xs text-[#566673]">
+                Tiskne se v hlavičce výkazu práce pro klienta.
+              </p>
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Bankovní účet">
@@ -183,6 +199,7 @@ export default async function BillingSettingsPage() {
                     <th>IČO</th>
                     <th>DIČ</th>
                     <th>DPH</th>
+                    <th>{REGISTRATION_LABEL}</th>
                     <th>Akce</th>
                   </tr>
                 </thead>
@@ -195,6 +212,28 @@ export default async function BillingSettingsPage() {
                       <td>{issuer.ico ?? "—"}</td>
                       <td>{issuer.dic ?? "—"}</td>
                       <td>{issuer.vatPayer ? "Plátce" : "Neplátce"}</td>
+                      <td>
+                        <form
+                          action={updateBillingIssuerRegistrationNote}
+                          className="flex items-center gap-2"
+                        >
+                          <input type="hidden" name="id" value={issuer.id} />
+                          <TextInput
+                            name="registrationNote"
+                            aria-label={`${REGISTRATION_LABEL} — ${issuer.legalName}`}
+                            defaultValue={issuer.registrationNote ?? ""}
+                            className="h-8 min-w-56"
+                          />
+                          <Button
+                            type="submit"
+                            variant="ghost"
+                            className="h-8 px-3"
+                            pendingLabel="Ukládám…"
+                          >
+                            Uložit
+                          </Button>
+                        </form>
+                      </td>
                       <td>
                         <form action={archiveBillingIssuer}>
                           <input type="hidden" name="id" value={issuer.id} />
@@ -231,6 +270,12 @@ export default async function BillingSettingsPage() {
             </div>
             <Field label="Adresa">
               <TextInput name="address" />
+            </Field>
+            <Field label={REGISTRATION_LABEL}>
+              <TextInput
+                name="registrationNote"
+                placeholder={REGISTRATION_PLACEHOLDER}
+              />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Bankovní účet">

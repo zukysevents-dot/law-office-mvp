@@ -1,11 +1,13 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { Client } from "pg";
 
 import { E2E_DATABASE_URL } from "./support/e2e-env";
 import {
+  chooseOption,
   e2eName,
   expectNoErrorPage,
   expectNoHorizontalScroll,
+  expectOptionCount,
   pageAs,
   submitAndAwaitAction,
   unlabeledFormControls,
@@ -15,15 +17,6 @@ import {
 // the queue filter `q=<prefix>` isolates exactly the items of one test and the
 // seeded data (which is not reset between runs) is never touched.
 const DATE = "2031-02-14";
-
-async function selectByText(select: Locator, text: string) {
-  const value = await select
-    .locator("option", { hasText: text })
-    .first()
-    .getAttribute("value");
-  expect(value, `option „${text}“`).toBeTruthy();
-  await select.selectOption(value!);
-}
 
 async function createWorkLog(
   page: Page,
@@ -43,9 +36,9 @@ async function createWorkLog(
   const dialog = page.getByRole("dialog", { name: "Nový výkaz práce" });
   await expect(dialog).toBeVisible();
   if (caseName) {
-    await selectByText(dialog.getByLabel("Případ"), caseName);
+    await chooseOption(dialog.getByLabel("Případ"), caseName);
   } else if (subjectName) {
-    await selectByText(dialog.getByLabel("Subjekt"), subjectName);
+    await chooseOption(dialog.getByLabel("Subjekt"), subjectName);
   }
   await dialog.getByLabel("Datum práce").fill(DATE);
   await dialog.getByLabel("Hodiny").fill(hours);
@@ -105,14 +98,14 @@ test.describe("položky ke schválení", () => {
     );
 
     const client = page.getByRole("combobox", { name: "Klient" });
-    await selectByText(client, "ABC s.r.o.");
+    await chooseOption(client, "ABC s.r.o.");
     const project = page.getByRole("combobox", { name: "Projekt" });
-    await expect(project.locator("option", { hasText: "Soudní spor ABC" })).toHaveCount(1);
+    await expectOptionCount(project, "Soudní spor ABC", 1);
     await applyFilters(page, /subjectId=/);
     await expect(cards(page)).toHaveCount(2);
 
-    await selectByText(client, "XYZ s.r.o.");
-    await expect(project.locator("option", { hasText: "Soudní spor ABC" })).toHaveCount(0);
+    await chooseOption(client, "XYZ s.r.o.");
+    await expectOptionCount(project, "Soudní spor ABC", 0);
 
     await page.getByRole("link", { name: "Zrušit filtry" }).click();
     await expect(page).toHaveURL(/\/billing\/approvals$/);

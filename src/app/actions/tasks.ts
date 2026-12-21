@@ -5,10 +5,12 @@ import { redirect } from "next/navigation";
 
 import type { Prisma } from "@/generated/prisma/client";
 import {
+  OrganizationMemberStatus,
   TaskAssigneeRole,
   TaskDeadlineType,
   TaskEventType,
   TaskPriority,
+  TaskRecurrenceUnit,
   TaskStatus,
 } from "@/generated/prisma/enums";
 import { setArchived } from "@/lib/archive";
@@ -17,6 +19,7 @@ import { getCurrentUser } from "@/lib/auth";
 import {
   enumValue,
   optionalDate,
+  optionalNumber,
   optionalString,
   requiredString,
   stringList,
@@ -55,6 +58,10 @@ import {
   clampPostponeReason,
   validatePostpone,
 } from "@/lib/tasks/deadline-history";
+import {
+  clampRecurrenceInterval,
+  planNextOccurrence,
+} from "@/lib/tasks/recurrence";
 
 type Tx = Prisma.TransactionClient;
 
@@ -227,6 +234,187 @@ function peopleRows(people: NormalizedTaskPeople): TaskPersonRow[] {
   ];
 }
 
+// Pravidlo opakování z formuláře (TaskRecurrenceFields); prázdná nebo neznámá
+// jednotka = úkol se neopakuje.
+function readRecurrence(formData: FormData) {
+  const unit = optionalString(formData, "recurrenceUnit");
+  const recurrenceUnit =
+    Object.values(TaskRecurrenceUnit).find((value) => value === unit) ?? null;
+  return {
+    recurrenceUnit,
+    recurrenceInterval: clampRecurrenceInterval(
+      optionalNumber(formData, "recurrenceInterval"),
+    ),
+    recurrenceEndDate: recurrenceUnit
+      ? optionalDate(formData, "recurrenceEndDate")
+      : null,
+  };
+}
+
+// Opakovaný úkol: při dokončení založí ve stejné transakci další výskyt
+// a pravidlo přesune na něj. Vrací null, když se úkol neopakuje nebo série
+// skončila (archivovaný projekt/případ, termín po datu konce). Záměrně
+// neexportováno — export ze "use server" modulu by byl veřejná akce.
+async function spawnNextOccurrence(tx: Tx, taskId: string, actorId: string) {
+  const source = await tx.task.findUnique({
+    where: { id: taskId },
+    include: {
+      assignees: {
+        orderBy: { assignedAt: "asc" },
+        select: { userId: true, role: true, user: { select: { name: true } } },
+      },
+      project: { select: { archivedAt: true } },
+      case: { select: { archivedAt: true } },
+    },
+  });
+  if (!source?.recurrenceUnit) {
+    return null;
+  }
+  // Atomický zábor pravidla: znovuotevření + nové dokončení ani souběžné
+  // odeslání nezaloží druhý výskyt.
+  const claimed = await tx.task.updateMany({
+    where: { id: taskId, recurrenceUnit: { not: null } },
+    data: { recurrenceUnit: null },
+  });
+  if (claimed.count !== 1) {
+    return null;
+  }
+  if (source.project?.archivedAt || source.case?.archivedAt) {
+    return null;
+  }
+  const next = planNextOccurrence({
+    deadline: source.deadline,
+    startDate: source.startDate,
+    unit: source.recurrenceUnit,
+    interval: source.recurrenceInterval,
+    endDate: source.recurrenceEndDate,
+    todayIso: pragueTodayIso(),
+  });
+  if (!next) {
+    return null;
+  }
+
+  // Lidé, kteří mezitím odešli, se do dalšího výskytu nepřenášejí (stejná
+  // podmínka jako assertUsersInOrg).
+  const { organizationId } = source;
+  const assigneeIds = taskAssigneeUserIds(source);
+  const supervisorIds = taskSupervisorUserIds(source);
+  const members = await tx.organizationMember.findMany({
+    where: {
+      organizationId,
+      userId: {
+        in: [...assigneeIds, ...supervisorIds, source.responsibleUserId].filter(
+          (id): id is string => Boolean(id),
+        ),
+      },
+      status: OrganizationMemberStatus.ACTIVE,
+      user: { is: { active: true } },
+    },
+    select: { userId: true },
+  });
+  const active = new Set(members.map((member) => member.userId));
+  const responsibleUserId =
+    source.responsibleUserId && active.has(source.responsibleUserId)
+      ? source.responsibleUserId
+      : null;
+  const people = normalizeTaskPeople({
+    assigneeIds: assigneeIds.filter((id) => active.has(id)),
+    supervisorIds: supervisorIds.filter((id) => active.has(id)),
+    primaryAssigneeId: source.assignedToId,
+    responsibleUserId,
+  });
+
+  const created = await tx.task.create({
+    data: {
+      organizationId,
+      title: source.title,
+      projectId: source.projectId,
+      caseId: source.caseId,
+      createdById: source.createdById,
+      assignedToId: people.primaryAssigneeId,
+      responsibleUserId,
+      status: TaskStatus.CREATED,
+      priority: source.priority,
+      deadlineType: source.deadlineType,
+      shortDescription: source.shortDescription,
+      detailedDescription: source.detailedDescription,
+      sharepointUrl: source.sharepointUrl,
+      startDate: next.startDate,
+      deadline: next.deadline,
+      recurrenceUnit: source.recurrenceUnit,
+      recurrenceInterval: source.recurrenceInterval,
+      recurrenceEndDate: source.recurrenceEndDate,
+    },
+  });
+  await applyTaskPeople(tx, {
+    taskId: created.id,
+    organizationId,
+    actorId,
+    current: [],
+    next: people,
+    names: new Map(source.assignees.map((row) => [row.userId, row.user.name])),
+  });
+  await tx.auditLog.create({
+    data: auditCreateData({
+      organizationId,
+      entityType: "Task",
+      entityId: created.id,
+      action: "CREATE",
+      changedById: actorId,
+      newValue: {
+        title: created.title,
+        status: created.status,
+        assignedToId: created.assignedToId,
+        assigneeIds: people.assigneeIds,
+        supervisorIds: people.supervisorIds,
+        responsibleUserId: created.responsibleUserId,
+        deadline: created.deadline?.toISOString() ?? null,
+        recurrenceUnit: created.recurrenceUnit,
+        recurrenceInterval: created.recurrenceInterval,
+        recurrenceEndDate: created.recurrenceEndDate?.toISOString() ?? null,
+        recurredFromTaskId: source.id,
+      },
+    }),
+  });
+  await tx.taskEvent.createMany({
+    data: [
+      {
+        organizationId,
+        taskId: created.id,
+        type: TaskEventType.RECURRED_FROM,
+        actorId,
+        relatedTaskId: source.id,
+      },
+      {
+        organizationId,
+        taskId: source.id,
+        type: TaskEventType.RECURRED_TO,
+        actorId,
+        relatedTaskId: created.id,
+      },
+    ],
+  });
+
+  return { task: created, people };
+}
+
+// Po commitu: nový výskyt se musí objevit v seznamech a jeho lidé dostanou
+// stejné upozornění jako u ručně založeného úkolu.
+async function announceNextOccurrence(
+  spawned: Awaited<ReturnType<typeof spawnNextOccurrence>>,
+  actorUserId: string,
+) {
+  if (!spawned) {
+    return;
+  }
+  revalidateTaskPaths(spawned.task);
+  revalidatePath("/calendar");
+  await queueTaskCreatedNotifications({
+    task: { ...spawned.task, assignees: peopleRows(spawned.people) },
+    actorUserId,
+  });
+}
+
 export async function createTask(formData: FormData) {
   const prisma = getPrisma();
   const currentUser = await getCurrentUser();
@@ -295,6 +483,7 @@ export async function createTask(formData: FormData) {
         sharepointUrl: optionalString(formData, "sharepointUrl"),
         startDate: optionalDate(formData, "startDate"),
         deadline: optionalDate(formData, "deadline"),
+        ...readRecurrence(formData),
       },
     });
 
@@ -322,6 +511,9 @@ export async function createTask(formData: FormData) {
           supervisorIds: people.supervisorIds,
           responsibleUserId: created.responsibleUserId,
           deadline: created.deadline?.toISOString() ?? null,
+          recurrenceUnit: created.recurrenceUnit,
+          recurrenceInterval: created.recurrenceInterval,
+          recurrenceEndDate: created.recurrenceEndDate?.toISOString() ?? null,
           duplicatedFromTaskId: created.duplicatedFromTaskId,
         },
       },
@@ -455,7 +647,7 @@ export async function updateTask(formData: FormData) {
     oldTask.status === TaskStatus.COMPLETED &&
     newStatus !== TaskStatus.COMPLETED;
 
-  const { task, added } = await prisma.$transaction(async (tx) => {
+  const { task, added, spawned } = await prisma.$transaction(async (tx) => {
     const updated = await tx.task.update({
       where: { id: taskId },
       data: {
@@ -481,6 +673,9 @@ export async function updateTask(formData: FormData) {
         sharepointUrl: optionalString(formData, "sharepointUrl"),
         startDate: optionalDate(formData, "startDate"),
         deadline: newDeadline,
+        // Formulář otevřený ještě před nasazením pole opakování neposílá —
+        // uložené pravidlo se tím nesmí smazat.
+        ...(formData.has("recurrenceUnit") ? readRecurrence(formData) : {}),
         ...(completedAt
           ? { completedAt, archivedAt: completedAt }
           : shouldClearCompleted
@@ -555,13 +750,21 @@ export async function updateTask(formData: FormData) {
       },
     });
 
-    return { task: updated, added: peopleChanges };
+    // Až po zápisu lidí a pravidla z formuláře: další výskyt je převezme.
+    // Ručně archivovaný úkol sérii ukončil — jeho dokončení další výskyt nezakládá.
+    const spawned =
+      completedAt && !oldTask.archivedAt
+        ? await spawnNextOccurrence(tx, taskId, currentUser.id)
+        : null;
+
+    return { task: updated, added: peopleChanges, spawned };
   });
 
   revalidateTaskPaths(task);
   if (deadlineChange) {
     revalidatePath("/calendar");
   }
+  await announceNextOccurrence(spawned, currentUser.id);
 
   await queueTaskPeopleAddedNotifications({
     task,
@@ -712,6 +915,7 @@ export async function updateTaskStatus(formData: FormData) {
       id: true,
       organizationId: true,
       status: true,
+      archivedAt: true,
       title: true,
       createdById: true,
       assignedToId: true,
@@ -723,12 +927,17 @@ export async function updateTaskStatus(formData: FormData) {
   assertCanWorkOnTask(currentUser, task);
 
   if (task.status === newStatus) {
+    // Seznam úkolů ukládá status sám hned po výběru; komentář dopsaný až
+    // potom by se jinak tiše zahodil, proto se uloží jako běžný komentář.
+    if (note) {
+      await saveTaskComment(currentUser, task, note);
+    }
     return;
   }
 
   const completedAt = newStatus === TaskStatus.COMPLETED ? new Date() : null;
 
-  await prisma.$transaction(async (tx) => {
+  const spawned = await prisma.$transaction(async (tx) => {
     await tx.task.update({
       where: { id: task.id },
       data: {
@@ -769,6 +978,11 @@ export async function updateTaskStatus(formData: FormData) {
         newValue: { status: newStatus, note },
       },
     });
+
+    // Ručně archivovaný úkol sérii ukončil — jeho dokončení další výskyt nezakládá.
+    return completedAt && !task.archivedAt
+      ? spawnNextOccurrence(tx, task.id, currentUser.id)
+      : null;
   });
 
   revalidatePath("/tasks");
@@ -776,6 +990,7 @@ export async function updateTaskStatus(formData: FormData) {
   revalidatePath("/tasks/my");
   revalidatePath(`/tasks/${task.id}`);
   revalidatePath("/dashboard");
+  await announceNextOccurrence(spawned, currentUser.id);
 
   // Poznámka ke změně jde do e-mailu o změně statusu (žádný druhý e-mail
   // o komentáři).
@@ -828,6 +1043,19 @@ export async function addTaskComment(formData: FormData) {
   });
   // Komentovat smí každý, kdo úkol upravuje, a navíc dohled.
   assertCanWorkOnTask(currentUser, task);
+
+  await saveTaskComment(currentUser, task, comment);
+}
+
+// Uloží komentář k úkolu (audit, upozornění, obnovení detailu). Oprávnění
+// ověřuje volající.
+async function saveTaskComment(
+  currentUser: Awaited<ReturnType<typeof getCurrentUser>>,
+  task: Parameters<typeof queueTaskCommentNotifications>[0]["task"],
+  comment: string,
+) {
+  const prisma = getPrisma();
+  const taskId = task.id;
 
   await prisma.taskComment.create({
     data: {
